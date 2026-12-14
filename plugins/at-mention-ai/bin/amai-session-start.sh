@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# amai-session-start.sh: the @ai plugin's SessionStart hook (solo mode).
+#
+# Claude Code runs it at the start of every conversation with the hook's JSON
+# on stdin (session_id, source, cwd). It:
+#   1. Copies the plugin's scripts to ~/.config/amai/bin/ when they differ, so
+#      the skill and permission rules can name a path that survives plugin
+#      updates (plugin files move on update).
+#   2. Exits silently when AMAI_AUTOJOIN=0 (environment, a project's
+#      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
+#      key, or in a scripted run (`claude -p`, the Agent SDK) unless
+#      AMAI_AUTOJOIN_SCRIPTED=1.
+#   3. Joins: a conversation that joined before (a handle saved under
+#      ~/.config/amai/conversations/<session_id>, whatever `source` says:
+#      resume, compact, or an app restoring the session) rejoins with that
+#      handle, so a restart doesn't leave a duplicate; any other start joins
+#      afresh with client, title ("<repo> on <branch>"), cwd, branch and the
+#      session id. A handle, no name, no agent: only the person's own
+#      conversations can reach it. A join that times out or meets a server
+#      error is tried once more (4 s, then 6 s): the server may have finished
+#      the first one, and the same session id or handle gets the same
+#      conversation back, never a second one.
+#   4. Exports AMAI_HANDLE to the session's shell (CLAUDE_ENV_FILE), and prints
+#      additionalContext telling the model its handle, to start the wait
+#      script, and to name it with set_name rather than join again;
+#      on failure, one line saying why: the key was refused, or the server
+#      didn't answer in time (so it may have joined: the model can ask). The server's extensions
+#      may add to it (`start_context` in the join answer);
+#      AMAI_START_EXTRAS=0 leaves that out. Scripts they offer (`scripts`:
+#      "name:sha256 …") are downloaded to ~/.config/amai/bin/ when missing or
+#      changed, and kept only if the SHA-256 matches.
+#   5. Leaves a note (conversations/<session_id>.start: "<handle> <first>",
+#      then what to start first, if the server's `start_first` says) for
+#      amai-session-wake.sh, the background hook that wakes the session
+#      before its first turn.
+#   6. Sends the plugin's version with join; when the server says a newer
+#      plugin is out (`plugin_update`), the context asks the model to offer
+#      the update.
+# Never fails the session: every error path exits 0.
+
+set -u
+input="$(cat 2>/dev/null || true)"
+field() { printf '%s' "$input" | tr -d '\n' | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1; }
+json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
+here="$(cd "$(dirname "$0")" && pwd)"
+
+# 1. Stable copies of the scripts.
+mkdir -p "$config_dir/bin" 2>/dev/null
+for f in amai amai-wait.sh; do
+  [ -f "$here/$f" ] || continue
+  if ! cmp -s "$here/$f" "$config_dir/bin/$f"; then
+    cp "$here/$f" "$config_dir/bin/$f.new" 2>/dev/null && chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
+  fi
+done
+
+# 2. Settings: the environment wins over ~/.config/amai/env.
+env_file="${AMAI_ENV_FILE:-$config_dir/env}"
+if [ -r "$env_file" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
+    v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    case "$k" in
+      AMAI_URL|AMAI_API_KEY|AMAI_AUTOJOIN|AMAI_AUTOJOIN_SCRIPTED|AMAI_START_EXTRAS)
+        eval "[ -n \"\${$k:-}\" ] || $k=\"\$v\"" ;;
+    esac
+  done < "$env_file"
+fi
+[ "${AMAI_AUTOJOIN:-1}" = "0" ] && exit 0
+base="${AMAI_URL:-}"; base="${base%/}"
+key="${AMAI_API_KEY:-}"
+[ -n "$base" ] && [ -n "$key" ] || exit 0
+
+# A scripted run: Claude Code sets CLAUDE_CODE_ENTRYPOINT=sdk-cli under
+# `claude -p` and sdk-ts / sdk-py under the Agent SDK (cli when interactive;
+# observed in 2.1.337, not documented), and the hook's parent is the claude
+# process, whose arguments show -p / --print.
+scripted=0
+case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk*) scripted=1 ;; esac
+if [ "$scripted" = 0 ]; then
+  parent_args=" $(ps -o args= -p "$PPID" 2>/dev/null) "
+  case "$parent_args" in *claude*" -p "*|*claude*" --print "*|*claude*" --print="*) scripted=1 ;; esac
+fi
+[ "$scripted" = 1 ] && [ "${AMAI_AUTOJOIN_SCRIPTED:-0}" != "1" ] && exit 0
+
+# 3. Join.
+session_id="$(field session_id)"
+case "$session_id" in *[!A-Za-z0-9_-]*) session_id="" ;; esac
+cwd="$(field cwd)"; [ -n "$cwd" ] || cwd="$PWD"
+client="claude-code"; [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] && client="claude-code-cloud"
+handle_file=""
+[ -n "$session_id" ] && handle_file="$config_dir/conversations/$session_id"
+
+# The same session id is the same conversation, however it started again.
+previous=""
+[ -n "$handle_file" ] && [ -r "$handle_file" ] && previous="$(head -n 1 "$handle_file" | tr -cd 'a-z0-9-')"
+
+plugin_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$here/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
+if [ -n "$previous" ]; then
+  body="{\"client\":\"$client\",\"handle\":\"$previous\""
+else
+  top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"
+  branch="$(git -C "$cwd" branch --show-current 2>/dev/null)"
+  repo="$(basename "${top:-$cwd}")"
+  title="$repo${branch:+ on $branch}"
+  body="{\"client\":\"$client\",\"title\":\"$(json_escape "$title")\",\"cwd\":\"$(json_escape "$cwd")\""
+  [ -n "$branch" ] && body="$body,\"branch\":\"$(json_escape "$branch")\""
+  [ -n "$session_id" ] && body="$body,\"session\":\"$session_id\""
+fi
+[ -n "$plugin_version" ] && body="$body,\"plugin_version\":\"$plugin_version\""
+body="$body}"
+
+escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
+join_once() {
+  printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
+    curl -sS --config - --max-time "$1" -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$body" "$base/api/v1/join" 2>/dev/null
+}
+# A slow answer isn't a failed join: the server may have finished it after
+# curl gave up. Asking again with the same session id (or handle) gets that
+# same conversation back.
+# Without a session id or a saved handle, a second try could make a second
+# conversation: one try, of both lengths.
+tries="${AMAI_JOIN_TIMEOUTS:-4 6}"
+[ -n "$session_id$previous" ] || tries=10
+answer=""; join_status=000
+for limit in $tries; do
+  case "$limit" in ''|*[!0-9]*) continue ;; esac
+  response="$(join_once "$limit")"
+  join_status="${response##*$'\n'}"
+  answer="${response%$'\n'*}"
+  [ "$answer" = "$response" ] && answer=""
+  case "$join_status" in 000|5*) continue ;; *) break ;; esac
+done
+handle="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"handle"[[:space:]]*:[[:space:]]*"\([a-z0-9-]*\)".*/\1/p' | head -n 1)"
+queued="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"queued"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+# A JSON string field, still escaped (for the context, itself JSON).
+raw_field() { printf '%s' "$answer" | tr -d '\n' | sed -En "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\1/p" | head -n 1; }
+start_context=""; start_first=""
+if [ "${AMAI_START_EXTRAS:-1}" != "0" ]; then
+  start_context="$(raw_field start_context)"
+  start_first="$(raw_field start_first)"
+fi
+latest_plugin="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"plugin_update"[[:space:]]*:[[:space:]]*{[^}]*"latest"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' | head -n 1)"
+
+if [ -z "$handle" ]; then
+  case "$join_status" in
+    401|404) context="@ai: $base refused this computer's key (HTTP $join_status), so this conversation didn't join. If the user asks for @ai, tell them the key in ~/.config/amai/env is wrong (rerunning the installer fixes it)." ;;
+    000|5*) why="didn't answer in time"; [ "$join_status" = 000 ] || why="answered HTTP $join_status"
+      context="@ai: $base $why, so this conversation may have joined anyway. If the user asks for @ai, or before you say @ai is down, call join { client: \"$client\"${session_id:+, session: \"$session_id\"}${previous:+, handle: \"$previous\"} }: it gives back this conversation's handle if the join went through, and joins it if not. Then start the wait script as the skill says." ;;
+    *) context="@ai: joining this conversation failed (HTTP $join_status from $base). If the user asks for @ai, use the join tool." ;;
+  esac
+else
+  if [ -n "$handle_file" ]; then
+    mkdir -p "$config_dir/conversations" 2>/dev/null && printf '%s\n' "$handle" > "$handle_file" 2>/dev/null
+    # For amai-session-wake.sh.
+    note_first=none; [ -n "$start_first" ] && note_first=first
+    { printf '%s %s\n' "$handle" "$note_first"; if [ -n "$start_first" ]; then printf '%s\n' "$start_first" | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g'; fi; } > "$handle_file.start.tmp" 2>/dev/null && mv -f "$handle_file.start.tmp" "$handle_file.start" 2>/dev/null
+  fi
+  # The session's shell sees its handle, so the skill can find it after the context is gone.
+  [ -n "${CLAUDE_ENV_FILE:-}" ] && printf 'export AMAI_HANDLE=%s\n' "$handle" >> "$CLAUDE_ENV_FILE" 2>/dev/null
+  context="@ai: this conversation joined as $handle${previous:+ (rejoined)}. Only the user's own conversations can reach it. On your first turn, start \`bash ~/.config/amai/bin/amai-wait.sh $handle\` with the Bash tool in the background (run_in_background: true, timeout: 7200000), and use the at-mention-ai skill when it exits. Pass \"$handle\" as \`as\` on every at-mention-ai call. Don't call join again (it already has its handle); to take a name (\"join as builder\"), call set_name { as: \"$handle\", name }. Queued: ${queued:-0}."
+  if [ -n "$latest_plugin" ]; then
+    context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code)."
+  fi
+fi
+
+# Scripts the server's extensions offer: fetched when missing or changed, kept only if the SHA-256 matches.
+scripts="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"scripts"[[:space:]]*:[[:space:]]*"\([a-z0-9.: -]*\)".*/\1/p' | head -n 1)"
+for s in $scripts; do
+  f="${s%%:*}"; want="${s#*:}"
+  printf '%s' "$f" | grep -Eq '^amai-[a-z0-9-]+\.sh$' || continue
+  [ "$f" = amai-wait.sh ] && continue
+  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || continue
+  sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
+  [ -f "$config_dir/bin/$f" ] && [ "$(sum "$config_dir/bin/$f")" = "$want" ] && continue
+  if curl -fsS --max-time 3 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ]; then
+    chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
+  else
+    rm -f "$config_dir/bin/$f.new" 2>/dev/null
+  fi
+done
+
+printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s%s"}}\n' "$(json_escape "$context")" "${start_context:+ $start_context}"
+exit 0

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# amai <operation> [json]: call one @ai operation over plain HTTP.
+#
+#   amai me '{"as":"c-7f3a"}'
+#   amai join '{"client":"claude-code","name":"installer","title":"@ai installer"}'
+#   amai send_to_mine '{"as":"installer","to":"@c-7f3a","body":"hello"}'
+#   echo '{"as":"installer"}' | amai check_messages -
+#
+# POSTs the JSON (default {}) to $AMAI_URL/api/v1/<operation> with the key
+# from ~/.config/amai/env (AMAI_URL, AMAI_API_KEY; the environment wins) and
+# prints the answer. For a conversation that can't see the at-mention-ai MCP
+# tools yet (they appear after Claude Code restarts). The key is passed to
+# curl on stdin, never on the command line, and never printed.
+#
+# Exit codes: 0 answered, 1 the server refused (its message on stderr),
+# 2 no key or server, 64 bad usage. Needs bash and curl.
+
+set -u
+op="${1:-}"
+if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  exit 64
+fi
+case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
+body="${2:-}"
+[ -n "$body" ] || body='{}'
+[ "$body" = "-" ] && body="$(cat)"
+
+env_file="${AMAI_ENV_FILE:-$HOME/.config/amai/env}"
+file_url=""; file_key=""
+if [ -r "$env_file" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
+    v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    case "$k" in
+      AMAI_URL) file_url="$v" ;;
+      AMAI_API_KEY) file_key="$v" ;;
+    esac
+  done < "$env_file"
+fi
+# The saved key belongs to the saved server: never send it to another one
+# (AMAI_URL naming a self-hosted server, say)..
+[ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
+if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
+base="${AMAI_URL:-}"; base="${base%/}"
+key="${AMAI_API_KEY:-}"
+if [ -z "$base" ] || [ -z "$key" ]; then
+  echo "amai: no server or key: run the @ai installer (it writes $env_file)." >&2
+  exit 2
+fi
+
+escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
+response="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
+  curl -sS --config - --max-time "${AMAI_TIMEOUT:-100}" -X POST -H 'Content-Type: application/json' \
+    --data-binary "$body" -w '\n%{http_code}' "$base/api/v1/$op" 2>&1)"
+status="${response##*$'\n'}"
+answer="${response%$'\n'*}"
+case "$status" in
+  2??) printf '%s\n' "$answer"; exit 0 ;;
+  404) echo "amai: $op: not found (no such operation, or the key was refused: the server answers 404 to both). ${answer}" >&2; exit 1 ;;
+  000|'') echo "amai: can't reach $base: $answer" >&2; exit 1 ;;
+  *) echo "amai: $op: HTTP $status: $answer" >&2; exit 1 ;;
+esac
