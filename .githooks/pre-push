@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs scripts/check.sh before every push. Turn it on once per clone:
+#   git config core.hooksPath .githooks
+exec bash "$(git rev-parse --show-toplevel)/scripts/check.sh"

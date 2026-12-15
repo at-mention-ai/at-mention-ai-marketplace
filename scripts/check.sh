@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Checks this repo before anything is pushed (the pre-push hook runs it):
+#
+#   scripts/check.sh
+#
+# 1. `claude plugin validate` on the marketplace and the plugin.
+# 2. The versions agree: plugin.json, and the marketplace's own and its entry's.
+# 3. No secrets: gitleaks and trufflehog over the history and the working tree.
+#    Both must be installed (brew install gitleaks trufflehog).
+# 4. Optional word list: if SCRUB_PATTERNS_FILE names a file of Perl regexes,
+#    one per line, no tracked file may match any of them.
+#
+# Exits 1 on the first failure.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { echo "check: $*" >&2; exit 1; }
+
+command -v claude >/dev/null || fail "claude (Claude Code) isn't installed"
+claude plugin validate . >/dev/null || fail "claude plugin validate . failed"
+claude plugin validate plugins/at-mention-ai >/dev/null || fail "claude plugin validate plugins/at-mention-ai failed"
+
+v_plugin=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' plugins/at-mention-ai/.claude-plugin/plugin.json)
+v_market=$(grep -o '"version": "[^"]*"' .claude-plugin/marketplace.json | cut -d'"' -f4 | sort -u)
+[ -n "$v_plugin" ] && [ "$v_market" = "$v_plugin" ] || fail "versions disagree: plugin.json $v_plugin, marketplace.json $(echo $v_market)"
+
+command -v gitleaks >/dev/null || fail "gitleaks isn't installed (brew install gitleaks)"
+command -v trufflehog >/dev/null || fail "trufflehog isn't installed (brew install trufflehog)"
+gitleaks git --no-banner --redact . >/dev/null 2>&1 || fail "gitleaks found something (run: gitleaks git --redact -v .)"
+gitleaks dir --no-banner --redact . >/dev/null 2>&1 || fail "gitleaks found something in the working tree (run: gitleaks dir --redact -v .)"
+trufflehog git "file://$PWD" --no-update --fail --results=verified,unknown >/dev/null 2>&1 || fail "trufflehog found something (run: trufflehog git file://\$PWD --no-update)"
+
+if [ -n "${SCRUB_PATTERNS_FILE:-}" ]; then
+  [ -r "$SCRUB_PATTERNS_FILE" ] || fail "SCRUB_PATTERNS_FILE isn't readable"
+  hits=$(git ls-files -z | xargs -0 perl -ne '
+    BEGIN { open my $f, "<", $ENV{SCRUB_PATTERNS_FILE} or die; @p = grep { length } map { chomp; $_ } <$f> }
+    for my $p (@p) { if (/$p/) { print "$ARGV:$.\n"; last } }
+    close ARGV if eof' || true)
+  [ -z "$hits" ] || fail "these lines match the word list:
+$hits"
+fi
+echo "check: ok ($v_plugin)"
