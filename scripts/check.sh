@@ -7,7 +7,10 @@
 # 2. The versions agree: plugin.json, and the marketplace's own and its entry's.
 # 3. No secrets: gitleaks and trufflehog over the history and the working tree.
 #    Both must be installed (brew install gitleaks trufflehog).
-# 4. Optional word list: if SCRUB_PATTERNS_FILE names a file of Perl regexes,
+# 4. The standalone skill (skills/at-mention-ai/SKILL.md, for servers to serve
+#    and for claude.ai's skill upload) is the plugin's skill apart from its
+#    name and how it's invoked.
+# 5. Optional word list: if SCRUB_PATTERNS_FILE names a file of Perl regexes,
 #    one per line, no tracked file may match any of them.
 #
 # Exits 1 on the first failure.
@@ -22,6 +25,11 @@ claude plugin validate plugins/at-mention-ai >/dev/null || fail "claude plugin v
 v_plugin=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' plugins/at-mention-ai/.claude-plugin/plugin.json)
 v_market=$(grep -o '"version": "[^"]*"' .claude-plugin/marketplace.json | cut -d'"' -f4 | sort -u)
 [ -n "$v_plugin" ] && [ "$v_market" = "$v_plugin" ] || fail "versions disagree: plugin.json $v_plugin, marketplace.json $(echo $v_market)"
+
+standalone() { sed -e '/^name: /d' -e 's#/at-mention-ai:message#/at-mention-ai#g' "$1"; }
+grep -qx 'name: at-mention-ai' skills/at-mention-ai/SKILL.md || fail "skills/at-mention-ai/SKILL.md isn't named at-mention-ai"
+[ "$(standalone skills/at-mention-ai/SKILL.md)" = "$(standalone plugins/at-mention-ai/skills/message/SKILL.md)" ] \
+  || fail "skills/at-mention-ai/SKILL.md differs from the plugin's skill (plugins/at-mention-ai/skills/message/SKILL.md) beyond its name: copy the change across"
 
 command -v gitleaks >/dev/null || fail "gitleaks isn't installed (brew install gitleaks)"
 command -v trufflehog >/dev/null || fail "trufflehog isn't installed (brew install trufflehog)"
