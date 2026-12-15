@@ -14,17 +14,26 @@
 #
 # Exit codes: 0 answered, 1 the server refused (its message on stderr),
 # 2 no key or server, 64 bad usage. Needs bash and curl.
+#
+# amai protected <pair [--wait] | status | check --as <handle> | history |
+#   send --as <handle> --to <@name> | unpair | update>
+# runs amai-protected, the protected-messages helper: it first installs or
+# updates ~/.config/amai/bin/amai-protected from the same server (HTTPS only),
+# kept only if its SHA-256 is the one the server lists at /amai-scripts, then
+# runs it with Node.js 20 or later. `update` only installs or updates it.
 
 set -u
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
-body="${2:-}"
-[ -n "$body" ] || body='{}'
-[ "$body" = "-" ] && body="$(cat)"
+if [ "$op" != protected ]; then
+  body="${2:-}"
+  [ -n "$body" ] || body='{}'
+  [ "$body" = "-" ] && body="$(cat)"
+fi
 
 env_file="${AMAI_ENV_FILE:-$HOME/.config/amai/env}"
 file_url=""; file_key=""
@@ -47,6 +56,45 @@ key="${AMAI_API_KEY:-}"
 if [ -z "$base" ] || [ -z "$key" ]; then
   echo "amai: no server or key: run the @ai installer (it writes $env_file)." >&2
   exit 2
+fi
+
+# The protected-messages helper: installed or updated from $base, SHA-256 checked, run with Node.
+if [ "$op" = protected ]; then
+  shift
+  case "$base" in
+    https://*) proto='=https' ;;
+    http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;
+    *) echo "amai: protected messages need an HTTPS server ($base isn't)." >&2; exit 1 ;;
+  esac
+  sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
+  bin="${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin"; helper="$bin/amai-protected"
+  # Plugin 0.3.x's copies (P-256, retired): nothing may run them.
+  for old in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/at-mention/*/bin/amai-protected; do
+    [ -f "$old" ] && rm -f "$old" 2>/dev/null
+  done
+  listed="$(curl -fsS --proto "$proto" --max-time 15 "$base/amai-scripts" 2>/dev/null)" || { echo "amai: can't read $base/amai-scripts." >&2; exit 1; }
+  want="$(printf '%s\n' "$listed" | awk '$1 == "amai-protected" { print $2; exit }')"
+  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || { echo "amai: $base doesn't offer the protected-messages helper." >&2; exit 1; }
+  if [ ! -f "$helper" ] || [ "$(sum "$helper")" != "$want" ]; then
+    mkdir -p "$bin" && tmp="$(mktemp "$bin/.amai-protected.XXXXXX")" || { echo "amai: can't write $bin." >&2; exit 1; }
+    if ! curl -fsS --proto "$proto" --max-time 60 "$base/amai-protected" -o "$tmp" 2>/dev/null; then rm -f "$tmp"; echo "amai: can't download $base/amai-protected." >&2; exit 1; fi
+    if [ "$(sum "$tmp")" != "$want" ] || ! head -n 1 "$tmp" | grep -qx '#!/usr/bin/env node'; then
+      rm -f "$tmp"; echo "amai: $base/amai-protected doesn't match the SHA-256 $base lists for it; kept nothing." >&2; exit 1
+    fi
+    chmod 755 "$tmp" && mv -f "$tmp" "$helper" || { rm -f "$tmp"; exit 1; }
+  fi
+  if [ "${1:-}" = update ]; then echo "amai: the protected-messages helper is up to date ($helper)."; exit 0; fi
+  # Node.js 20 or later: on PATH, or where Homebrew, nvm, Volta and the Node installer put it.
+  node=""
+  for n in "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" $(ls -d "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/opt/node*/bin/node 2>/dev/null | sort -rV 2>/dev/null); do
+    [ -n "$n" ] && [ -x "$n" ] && "$n" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null && { node="$n"; break; }
+  done
+  if [ -z "$node" ]; then
+    echo "amai: protected messages on this computer need Node.js 20 or later, which isn't installed. Install it (with Homebrew: brew install node), then run this again." >&2
+    exit 5
+  fi
+  [ $# -gt 0 ] || set -- status
+  AMAI_URL="$base" AMAI_API_KEY="$key" exec "$node" "$helper" "$@"
 fi
 
 escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"

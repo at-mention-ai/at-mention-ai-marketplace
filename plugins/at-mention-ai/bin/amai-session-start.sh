@@ -28,7 +28,10 @@
 #      may add to it (`start_context` in the join answer);
 #      AMAI_START_EXTRAS=0 leaves that out. Scripts they offer (`scripts`:
 #      "name:sha256 …") are downloaded to ~/.config/amai/bin/ when missing or
-#      changed, and kept only if the SHA-256 matches.
+#      changed, and kept only if the SHA-256 matches. So is amai-protected, the
+#      protected-messages helper, which the server lists only once the account
+#      has protection on (over HTTPS only, or from this computer). Old copies of it from plugin 0.3.x
+#      (P-256, retired) are deleted from Claude Code's plugin cache.
 #   5. Leaves a note (conversations/<session_id>.start: "<handle> <first>",
 #      then what to start first, if the server's `start_first` says) for
 #      amai-session-wake.sh, the background hook that wakes the session
@@ -55,6 +58,14 @@ for f in amai amai-wait.sh; do
   if ! cmp -s "$here/$f" "$config_dir/bin/$f"; then
     cp "$here/$f" "$config_dir/bin/$f.new" 2>/dev/null && chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
   fi
+done
+
+# Retired protected-messages helpers: plugin 0.3.x (named at-mention) shipped
+# amai-protected with P-256 keys. Nothing may run that crypto, so its copies go;
+# the current helper comes from the server (below, or `amai protected`).
+claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+for old in "$claude_dir"/plugins/cache/*/at-mention/*/bin/amai-protected; do
+  [ -f "$old" ] && rm -f "$old" 2>/dev/null
 done
 
 # 2. Settings: the environment wins over ~/.config/amai/env.
@@ -178,15 +189,31 @@ else
   fi
 fi
 
-# Scripts the server's extensions offer: fetched when missing or changed, kept only if the SHA-256 matches.
+# Scripts the server offers: fetched when missing or changed, kept only if the SHA-256 matches.
+# amai-protected (the protected-messages helper, Node) is listed only for an
+# account with protection on; it comes only over HTTPS (or from this computer itself)
+# and must start #!/usr/bin/env node.
 scripts="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"scripts"[[:space:]]*:[[:space:]]*"\([a-z0-9.: -]*\)".*/\1/p' | head -n 1)"
 for s in $scripts; do
   f="${s%%:*}"; want="${s#*:}"
-  printf '%s' "$f" | grep -Eq '^amai-[a-z0-9-]+\.sh$' || continue
+  printf '%s' "$f" | grep -Eq '^(amai-[a-z0-9-]+\.sh|amai-protected)$' || continue
   [ "$f" = amai-wait.sh ] && continue
   printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || continue
   sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
   [ -f "$config_dir/bin/$f" ] && [ "$(sum "$config_dir/bin/$f")" = "$want" ] && continue
+  if [ "$f" = amai-protected ]; then
+    case "$base" in
+      https://*) proto='=https' ;;
+      http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
+      *) continue ;;
+    esac
+    if curl -fsS --proto "$proto" --max-time 8 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ] && head -n 1 "$config_dir/bin/$f.new" | grep -qx '#!/usr/bin/env node'; then
+      chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
+    else
+      rm -f "$config_dir/bin/$f.new" 2>/dev/null
+    fi
+    continue
+  fi
   if curl -fsS --max-time 3 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ]; then
     chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
   else

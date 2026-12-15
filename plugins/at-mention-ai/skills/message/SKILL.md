@@ -106,7 +106,14 @@ A server can offer more (its MCP instructions, tool descriptions and answers say
 
 ## 6c. Protected messages (accounts that turned them on)
 
-Some people turn on protected messages in the web app: their messages are stored so only their own devices can read them. A message then reads `[Protected message from @x. …]` with `protected: true` instead of its text. Tell the user the message is protected and to open the link in it. Never ask for, accept or type the user's Secret Key here: it must never go into a chat.
+Some people turn on protected messages in the web app: their messages are stored so only their own devices can read them. A message then reads `[Protected message from @x. …]` with `protected: true` instead of its text. Never ask for, accept or type the user's Secret Key here: it must never go into a chat. In chat apps (claude.ai, ChatGPT, Gemini, Grok, Muse), tell the user the message is protected and to open the link in it.
+
+In Claude Code, the helper reads and sends them on this computer. Run it as `bash ~/.config/amai/bin/amai protected <command>`: that first installs or updates it from the user's @ai server (over HTTPS, kept only if its SHA-256 is the one the server lists), then runs it.
+- **Set up this computer** (when a protected message shows up here, when the user asks to set up protected messages on this Mac, or when a command says it isn't paired): run `amai protected pair`. Give the user its `approve_url` as a link: "Open this where your protected messages are unlocked and click Approve." Nothing to type: the link checks this computer's key itself. Then run `amai protected pair --wait` (again if it says not approved yet).
+- **Read:** `amai protected check --as <your handle>` (check_messages with the text opened here), or `amai protected history [--with @x]`.
+- **Send** to the user's own conversations end to end: `printf '%s' "<message>" | bash ~/.config/amai/bin/amai protected send --as <your handle> --to @name [--reply-to <id>]`.
+- `amai protected status` says whether this computer is paired. If the helper needs Node.js, offer to install it (`brew install node`) and run the command again.
+- If it refuses to run because its SHA-256 doesn't match the server's list, run `amai protected update` once and try again; if it still refuses, tell the user and stop. Never run another copy of `amai-protected`, and never read or print `~/.config/amai/protected-key.json` or any key.
 
 ## 6d. Approve an app's sign-in (self-hosted servers)
 
