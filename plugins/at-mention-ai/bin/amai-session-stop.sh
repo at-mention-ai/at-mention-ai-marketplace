@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# amai-session-stop.sh: the @ai plugin's Stop hook. Reminds a conversation
+# that holds an agent to save the agent's note.
+#
+# Claude Code runs it each time the session finishes answering, with the
+# hook's JSON on stdin (session_id, stop_hook_active). When this
+# conversation holds an agent whose note hasn't been saved in the last 4
+# hours (or ever), it answers {"decision":"block","reason":…} once, so the
+# model saves the note (or says there's nothing new) before it stops. At most
+# one reminder every 4 hours per conversation; it asks the server at most
+# once an hour; never while answering a reminder (stop_hook_active).
+#
+# Silent when the conversation hasn't joined (no handle file), holds no
+# agent, AMAI_NOTE_REMINDER=0, or the server can't be reached in time.
+# Never fails the session: every path exits 0.
+
+set -u
+input="$(cat 2>/dev/null || true)"
+flat="$(printf '%s' "$input" | tr -d '\n')"
+printf '%s' "$flat" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*true' && exit 0
+session_id="$(printf '%s' "$flat" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
+[ -n "$session_id" ] || exit 0
+config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
+handle_file="$config_dir/conversations/$session_id"
+[ -r "$handle_file" ] || exit 0
+handle="$(head -n 1 "$handle_file" | tr -cd 'a-z0-9-')"
+[ -n "$handle" ] || exit 0
+
+# Not before the next check is due (an epoch in <session_id>.note).
+state="$handle_file.note"
+now="$(date +%s)"
+next="$(head -n 1 "$state" 2>/dev/null | tr -cd '0-9')"
+[ -n "$next" ] && [ "$now" -lt "$next" ] && exit 0
+later() { printf '%s\n' "$((now + $1))" > "$state" 2>/dev/null; }
+
+env_file="${AMAI_ENV_FILE:-$config_dir/env}"
+if [ -r "$env_file" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
+    v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    case "$k" in
+      AMAI_URL|AMAI_API_KEY|AMAI_NOTE_REMINDER) eval "[ -n \"\${$k:-}\" ] || $k=\"\$v\"" ;;
+    esac
+  done < "$env_file"
+fi
+[ "${AMAI_NOTE_REMINDER:-1}" = "0" ] && exit 0
+base="${AMAI_URL:-}"; base="${base%/}"
+key="${AMAI_API_KEY:-}"
+[ -n "$base" ] && [ -n "$key" ] || exit 0
+
+escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
+op() {
+  printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
+    curl -sS --config - --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary "$2" "$base/api/v1/$1" 2>/dev/null | tr -d '\n'
+}
+
+# The agent this conversation holds.
+agent="$(op me "{\"as\":\"$handle\"}" | sed -n 's/.*"agent"[[:space:]]*:[[:space:]]*"@\([a-z0-9-]*\)".*/\1/p' | head -n 1)"
+if [ -z "$agent" ]; then later 3600; exit 0; fi
+
+# Its list_agents entry: when its note was last saved (note_saved; none if
+# never saved, or if the note lives in another tool, which is reminded on
+# the same 4-hour rhythm). No note at all (memory "outside"): nothing to save.
+entry="$(op list_agents '{}' | tr '{' '\n' | grep -F "\"name\":\"@$agent\"" | head -n 1)"
+if [ -z "$entry" ] || printf '%s' "$entry" | grep -q '"memory"[[:space:]]*:[[:space:]]*"outside"'; then later 3600; exit 0; fi
+saved="$(printf '%s' "$entry" | sed -n 's/.*"note_saved"[[:space:]]*:[[:space:]]*"\([0-9T:.Z-]*\)".*/\1/p')"
+if [ -n "$saved" ]; then
+  stamp="${saved%%.*}"; stamp="${stamp%Z}"
+  saved_at="$(date -u -d "$stamp" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%S' "$stamp" +%s 2>/dev/null || true)"
+  if [ -n "$saved_at" ] && [ $((now - saved_at)) -lt 14400 ]; then later 3600; exit 0; fi
+fi
+
+later 14400
+reason="@ai: this conversation holds @$agent. If anything from this work is worth keeping, save it in @$agent's note now: save_agent { name: \"$agent\", body, version } with the whole note rewritten (take_on_agent { name: \"$agent\" } first if you don't have the note and its version). If there's nothing new since the last save, stop without saving."
+printf '{"decision":"block","reason":"%s"}\n' "$(printf '%s' "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+exit 0

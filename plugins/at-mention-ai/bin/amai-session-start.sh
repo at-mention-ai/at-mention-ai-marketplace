@@ -33,7 +33,9 @@
 #      then what to start first, if the server's `start_first` says) for
 #      amai-session-wake.sh, the background hook that wakes the session
 #      before its first turn.
-#   6. Sends the plugin's version with join; when the server says a newer
+#   6. After a compaction (source "compact"), reminds a conversation that
+#      holds an agent to save its note.
+#   7. Sends the plugin's version with join; when the server says a newer
 #      plugin is out (`plugin_update`), the context asks the model to offer
 #      the update.
 # Never fails the session: every error path exits 0.
@@ -160,6 +162,17 @@ else
   # The session's shell sees its handle, so the skill can find it after the context is gone.
   [ -n "${CLAUDE_ENV_FILE:-}" ] && printf 'export AMAI_HANDLE=%s\n' "$handle" >> "$CLAUDE_ENV_FILE" 2>/dev/null
   context="@ai: this conversation joined as $handle${previous:+ (rejoined)}. Only the user's own conversations can reach it. On your first turn, start \`bash ~/.config/amai/bin/amai-wait.sh $handle\` with the Bash tool in the background (run_in_background: true, timeout: 7200000), and use the at-mention-ai skill when it exits. Pass \"$handle\" as \`as\` on every at-mention-ai call. Don't call join again (it already has its handle); to take a name (\"join as builder\"), call set_name { as: \"$handle\", name }. Queued: ${queued:-0}."
+  # After a compaction, a conversation that holds an agent saves what the summary may have dropped.
+  # (A name isn't always an agent: a default name isn't, so ask `me`.)
+  held=""
+  if [ "$(field source)" = "compact" ]; then
+    held="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
+      curl -sS --config - --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary "{\"as\":\"$handle\"}" "$base/api/v1/me" 2>/dev/null |
+      tr -d '\n' | sed -n 's/.*"agent"[[:space:]]*:[[:space:]]*"@\([a-z0-9-]*\)".*/\1/p' | head -n 1)"
+  fi
+  if [ -n "$held" ]; then
+    context="$context This conversation was just compacted and holds @$held: if the work before it holds anything worth keeping, save it in @$held's note now with save_agent (take_on_agent { name: \"$held\" } first for the note and its version)."
+  fi
   if [ -n "$latest_plugin" ]; then
     context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code)."
   fi

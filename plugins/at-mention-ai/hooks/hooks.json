@@ -1,9 +1,12 @@
 {
-  "description": "@ai solo mode: join at the start of every conversation (not scripted runs; AMAI_AUTOJOIN=0 turns it off), wake it for messages (and for what the server asks it to start) before its first turn, leave at the end.",
+  "description": "@ai solo mode: join at the start of every conversation (not scripted runs; AMAI_AUTOJOIN=0 turns it off), wake it for messages (and for what the server asks it to start) before its first turn, remind a conversation that holds an agent to save its note, leave at the end.",
   "hooks": {
     "SessionStart": [
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-start.sh\"", "timeout": 20 }] },
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-wake.sh\"", "async": true, "asyncRewake": true, "timeout": 7200 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-stop.sh\"", "timeout": 10 }] }
     ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-end.sh\"" }] }
