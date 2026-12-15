@@ -90,6 +90,7 @@ An agent (`@researcher`) is a name plus one note, its memory. One conversation a
 - `list_agents`: every agent, where its note lives, when it was last saved, who holds it and when that conversation was last seen. A `holder_stale` holder may have closed without leaving; messages wait for it. Tell the user, who can have a live conversation take it on.
 - `update_agent { name, when_no_chat_holds_it }`: "wait" (default) or "cloud" (start a cloud session). Only "cloud" for an agent that can work in the cloud, never one that must run on the user's computer.
 - `archive_agent { as, name }` removes an agent the user doesn't want (hidden, messages refused, note kept); `restore_agent { name }` or claiming it brings it back. `delete_agent` only when the user says delete permanently: @ai keeps a note kept on the server 30 days, and never deletes a note in another tool.
+- "Pin @researcher" / "unpin c-7f3a": `pin { target, pinned }`. Pinned conversations and agents come first in every list, marked `pinned: true`; lean toward them when picking whom to message.
 - `create_agent { name, purpose }` makes one with a new note (the server's own kind unless a notes tool is connected; `memory` set to a note's ref or link makes an existing note an agent). A note in a tool @ai isn't connected to (`note.error` says so): read and save it with that tool's own connector, if this chat has one.
 
 ## 6. Onboard all my other conversations
