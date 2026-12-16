@@ -30,14 +30,15 @@
 # kept only if its SHA-256 is the one the server lists at /amai-scripts, then
 # runs it with Node.js 20 or later. `update` only installs or updates it.
 #
-# amai rename-mcp moves Claude Code's @ai MCP server from its old names
-# (at-mention until 2026-12-13, atmention before that) to at-mention-ai, so
-# Claude Code says "Calling at-mention-ai": it adds at-mention-ai (user scope,
-# this server, the saved key) and removes the old entry, only when that entry
-# points at this same server. Permission rules in ~/.claude/settings.json move
-# with it (mcp__at-mention__… to mcp__at-mention-ai__…, allow and deny alike),
-# never more than were there. Takes effect in new sessions. The plugin's
-# session-start hook runs it; nothing to do when there is no old name.
+# amai rename-mcp [check | apply | apply-asked] moves Claude Code's @ai MCP
+# server from its old names (at-mention until 2026-12-13, atmention before
+# that) to at-mention-ai, so Claude Code says "Calling at-mention-ai". Only a
+# user-scope entry pointing at the server in ~/.config/amai/env moves, copied
+# as it is (claude mcp add-json, on stdin); allow rules in
+# ~/.claude/settings.json are renamed, deny and ask rules copied (the old ones
+# stay). `check` says none, skip, safe or ask; `apply` moves only the safe
+# case (nothing else names the old tools); `apply-asked` (the default) is for
+# after the person said yes. Needs Node.js. Takes effect in new sessions.
 
 set -u
 # amai-plugin-version: 0.4.36 (the session-start hook never puts an older copy over a newer one)
@@ -47,6 +48,176 @@ if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
+
+# rename-mcp: Claude Code's @ai MCP server under an old name, moved to
+# at-mention-ai (see the top). Only ~/.config/amai/env says which server is
+# ours: never AMAI_* from the environment, which a project's settings can set.
+if [ "$op" = rename-mcp ]; then
+  mode="${2:-apply-asked}"
+  case "$mode" in check|apply|apply-asked) ;; *) echo "amai: rename-mcp [check | apply | apply-asked]" >&2; exit 64 ;; esac
+  state="$HOME/.config/amai"
+  own_url=""
+  if [ -r "$state/env" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
+      v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+      [ "$k" = AMAI_URL ] && own_url="${v%/}"
+    done < "$state/env"
+  fi
+  [ -n "$own_url" ] || { echo "skip no @ai server in $state/env"; exit 0; }
+  node=""
+  for n in "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" $(ls -d "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/opt/node*/bin/node 2>/dev/null | sort -rV 2>/dev/null); do
+    [ -n "$n" ] && [ -x "$n" ] && "$n" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' 2>/dev/null && { node="$n"; break; }
+  done
+  [ -n "$node" ] || { echo "skip Node.js isn't installed"; exit 0; }
+  claude_bin="$(command -v claude 2>/dev/null)"
+  [ -n "$claude_bin" ] || [ "$mode" = check ] || { echo "amai: Claude Code (claude) isn't on PATH." >&2; exit 1; }
+  # Prints "none", "skip <why>", "safe" or "ask <why>" (check), or what it did (apply).
+  IFS= read -r -d '' js <<'JS' || true
+const fs = require("fs"), path = require("path"), os = require("os"), cp = require("child_process"), crypto = require("crypto");
+const [mode, ownUrl, claudeBin, state, cwd] = process.argv.slice(1);
+const OLD = ["at-mention", "atmention"], NEW = "at-mention-ai";
+const home = os.homedir();
+const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
+const claudeJson = path.join(process.env.CLAUDE_CONFIG_DIR || home, ".claude.json");
+const userSettings = path.join(configDir, "settings.json");
+const url = `${ownUrl}/api/mcp`;
+const norm = (u) => String(u || "").replace(/\/+$/, "");
+const ours = (e) => Boolean(e) && e.type === "http" && norm(e.url) === norm(url);
+const readText = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
+const readJson = (f) => { const t = readText(f); if (t === null) return null; try { return JSON.parse(t); } catch { return undefined; } };
+// A name under an old prefix: mcp__at-mention, mcp__at-mention__x (never mcp__at-mention-ai…).
+const OLD_TOOL = /mcp__(?:at-mention|atmention)(?=__|[^\w-]|$)/;
+const ruleOf = (name, r) => typeof r === "string" && (r === `mcp__${name}` || r.startsWith(`mcp__${name}__`) || r.startsWith(`mcp__${name}(`));
+const renamed = (name, r) => `mcp__${NEW}${r.slice(`mcp__${name}`.length)}`;
+
+function facts() {
+  const cj = readJson(claudeJson);
+  if (cj === undefined) return { status: "skip", why: `${claudeJson} isn't JSON` };
+  const user = (cj && cj.mcpServers) || {};
+  const oldUser = OLD.filter((n) => user[n]);
+  if (!oldUser.length) return { status: "none" };
+  const moving = oldUser.filter((n) => ours(user[n]));
+  const fp = crypto.createHash("sha256").update(JSON.stringify(oldUser.map((n) => [n, user[n].type, norm(user[n].url)]).concat([[NEW, user[NEW] && user[NEW].type, user[NEW] && norm(user[NEW].url)], url]))).digest("hex");
+  if (!moving.length) return { status: "skip", why: "no old-named server here points at this @ai server", fp };
+  if (user[NEW] && !ours(user[NEW])) return { status: "skip", why: `an ${NEW} server that isn't this one is already there`, fp };
+  const projects = (cj && cj.projects) || {};
+  if (Object.values(projects).some((p) => p && p.mcpServers && p.mcpServers[NEW])) return { status: "skip", why: `a project already has its own ${NEW} server`, fp };
+  // Anything else under the old names stays as it is: a move then needs the person's yes.
+  const why = [];
+  if (oldUser.length > moving.length) why.push("another old-named server points elsewhere");
+  if (moving.length > 1) why.push("it's there under two old names");
+  const ps = Object.values(projects).filter(Boolean);
+  if (ps.some((p) => p.mcpServers && OLD.some((n) => p.mcpServers[n]))) why.push("a project has its own server under the old name");
+  const off = ps.filter((p) => Array.isArray(p.disabledMcpServers) && p.disabledMcpServers.some((n) => OLD.includes(n))).length;
+  if (off) why.push(`@ai is turned off in ${off} project${off > 1 ? "s" : ""} under its old name (turn it off there again in /mcp after the move)`);
+  if (ps.some((p) => OLD_TOOL.test(JSON.stringify([p.allowedTools, p.disallowedTools])))) why.push("project permission lists name the old tools");
+  const s = readJson(userSettings);
+  if (s === undefined) why.push(`${userSettings} isn't JSON`);
+  else if (s) {
+    const { permissions = {}, ...rest } = s;
+    const { allow, deny, ask, ...restPerms } = permissions || {};
+    if (OLD_TOOL.test(JSON.stringify([rest, restPerms]))) why.push(`${userSettings} names the old tools outside its permission rules (a hook matcher, say)`);
+  }
+  const elsewhere = [path.join(configDir, "settings.local.json"), path.join(cwd, ".claude/settings.json"), path.join(cwd, ".claude/settings.local.json"),
+    "/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"];
+  const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
+  const mine = [real(userSettings), real(path.join(configDir, "settings.local.json"))];
+  for (const f of elsewhere) {
+    if (f !== elsewhere[0] && mine.includes(real(f))) continue; // the project is the home folder: its .claude is ~/.claude
+    const t = readText(f); if (t && OLD_TOOL.test(t)) why.push(`${f} names the old tools`);
+  }
+  return { status: why.length ? "ask" : "safe", why: why.join("; "), moving, fp };
+}
+
+function claude(args, input) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amai-mcp-"));
+  try { return cp.execFileSync(claudeBin, args, { cwd: dir, input, timeout: 30000, stdio: ["pipe", "pipe", "pipe"], encoding: "utf8" }); }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Permission rules for the servers moved: allow rules renamed; deny and ask rules copied, the old ones kept.
+function moveRules(moved) {
+  let file;
+  try { file = fs.realpathSync(userSettings); } catch { return false; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = fs.statSync(file);
+    const text = fs.readFileSync(file, "utf8");
+    let s; try { s = JSON.parse(text); } catch { return false; }
+    const p = s && s.permissions;
+    if (!p || typeof p !== "object") return false;
+    let changed = false;
+    for (const list of ["allow", "deny", "ask"]) {
+      if (!Array.isArray(p[list])) continue;
+      const out = [];
+      for (const r of p[list]) {
+        const name = moved.find((n) => ruleOf(n, r));
+        if (!name) { out.push(r); continue; }
+        const now = renamed(name, r);
+        if (list !== "allow") out.push(r); // a deny or ask rule never goes away
+        if (!out.includes(now) && !p[list].includes(now)) out.push(now);
+        changed = true;
+      }
+      p[list] = out.filter((r, i) => out.indexOf(r) === i);
+    }
+    if (!changed) return false;
+    const tmp = `${file}.amai-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode: before.mode & 0o777 });
+    fs.chmodSync(tmp, before.mode & 0o777);
+    fs.copyFileSync(file, `${file}.amai-bak`);
+    const now = fs.statSync(file);
+    if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) { fs.rmSync(tmp, { force: true }); continue; } // changed meanwhile: again
+    fs.renameSync(tmp, file);
+    return true;
+  }
+  return false;
+}
+
+const f = facts();
+const marker = path.join(state, ".rename-mcp-seen");
+if (mode === "check") {
+  // A skip or an ask is said once per state of things, not at every session start.
+  if ((f.status === "skip" || f.status === "ask") && readText(marker) === `${f.fp}\n`) { console.log("none"); process.exit(0); }
+  if (f.status === "skip" || f.status === "ask") { try { fs.writeFileSync(marker, `${f.fp}\n`); } catch {} }
+  console.log(f.why ? `${f.status} ${f.why}` : f.status);
+  process.exit(0);
+}
+if (f.status === "none") { console.log("amai: nothing to rename."); process.exit(0); }
+if (f.status === "skip") { console.log(`amai: left as is: ${f.why}.`); process.exit(0); }
+if (f.status === "ask" && mode === "apply") { console.log(`amai: not moved without the person's yes: ${f.why}.`); process.exit(0); }
+
+const lock = path.join(state, ".rename-mcp.lock");
+try { const st = fs.statSync(lock); if (Date.now() - st.mtimeMs > 5 * 60 * 1000) fs.rmSync(lock, { recursive: true, force: true }); } catch {}
+try { fs.mkdirSync(lock); } catch { console.log("amai: another rename-mcp is running."); process.exit(0); }
+const touch = () => { try { const t = new Date(); fs.utimesSync(lock, t, t); } catch {} };
+try {
+  const cj = JSON.parse(fs.readFileSync(claudeJson, "utf8"));
+  const from = f.moving[0];
+  if (!cj.mcpServers[NEW]) {
+    // The old entry itself, as it is: no key of ours goes in. (On the command line: Claude Code
+    // refuses add-json's stdin inside a session, so its permission prompt always shows the server.)
+    claude(["mcp", "add-json", "--scope", "user", NEW, JSON.stringify(cj.mcpServers[from])]);
+    touch();
+    const after = readJson(claudeJson);
+    if (!after || !after.mcpServers || JSON.stringify(after.mcpServers[NEW]) !== JSON.stringify(cj.mcpServers[from])) {
+      console.log(`amai: Claude Code didn't add ${NEW} as it was; ${from} stays.`); process.exit(1);
+    }
+  }
+  for (const n of f.moving) { claude(["mcp", "remove", n, "--scope", "user"]); touch(); }
+  const rules = moveRules(f.moving);
+  const note = `Moved @ai's MCP server to ${NEW}, the name Claude Code now shows for its calls${rules ? "; your permission rules came with it" : ""}.`;
+  try { fs.writeFileSync(path.join(state, ".mcp-renamed"), note + "\n"); } catch {}
+  try { fs.rmSync(marker, { force: true }); } catch {}
+  console.log(`amai: ${note} New sessions use it.${f.status === "ask" ? ` Left as is: ${f.why}.` : ""}`);
+} catch (e) {
+  console.log(`amai: the move stopped (${e.code === "ETIMEDOUT" ? "claude mcp timed out" : String(e.message || e).split("\n")[0]}); nothing else changed.`);
+  process.exit(1);
+} finally {
+  fs.rmSync(lock, { recursive: true, force: true });
+}
+JS
+  exec "$node" -e "$js" "$mode" "$own_url" "${claude_bin:-claude}" "$state" "$PWD"
+fi
 env_file="${AMAI_ENV_FILE:-$HOME/.config/amai/env}"
 file_url=""; file_key=""
 if [ -r "$env_file" ]; then
@@ -112,45 +283,6 @@ vouched() { [ -s "$bin/.amai-from-server" ] && [ "$(sum "$bin/amai")" = "$(head 
 if [ "$op" = protected ] || [ -z "$(find "$bin/.amai-checked" -mmin -60 2>/dev/null)" ] ||
    { [ -z "$(find "$bin/.amai-checked" -mmin -1 2>/dev/null)" ] && ! vouched; }; then
   refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$@"
-fi
-
-# Claude Code's MCP server under its old names, moved to at-mention-ai (see the top).
-if [ "$op" = rename-mcp ]; then
-  command -v claude >/dev/null 2>&1 || { echo "amai: Claude Code (claude) isn't on PATH." >&2; exit 1; }
-  claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  claude_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-  settings="$claude_dir/settings.json"
-  # One at a time (several sessions may start at once); a lock older than 5 minutes is left over.
-  lock="$bin/.rename-mcp.lock"
-  mkdir -p "$bin" 2>/dev/null
-  [ -d "$lock" ] && [ -z "$(find "$lock" -maxdepth 0 -mmin -5 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
-  mkdir "$lock" 2>/dev/null || { echo "amai: another rename-mcp is running." >&2; exit 0; }
-  trap 'rmdir "$lock" 2>/dev/null' EXIT
-  url="$base/api/mcp"
-  renamed=""
-  for old in at-mention atmention; do
-    grep -q "\"$old\"[[:space:]]*:" "$claude_json" 2>/dev/null || continue
-    # Its user-scope entry, and only if it points at this server (the key in env is this server's).
-    got="$(claude mcp get "$old" 2>/dev/null)" || continue
-    printf '%s\n' "$got" | grep -q 'Scope: User' || continue
-    printf '%s\n' "$got" | grep -qxF "  URL: $url" || continue
-    if ! claude mcp get at-mention-ai >/dev/null 2>&1; then
-      claude mcp add --transport http --scope user at-mention-ai "$url" --header "Authorization: Bearer $key" >/dev/null 2>&1 ||
-        { echo "amai: couldn't add the at-mention-ai MCP server; $old stays." >&2; exit 1; }
-    fi
-    claude mcp remove "$old" --scope user >/dev/null 2>&1 || true
-    renamed="$renamed $old"
-  done
-  # The permission rules the installer wrote (or the person added) under the old names, renamed in place:
-  # the same tools, allowed or denied as before.
-  if [ -f "$settings" ] && grep -qE '"mcp__(at-mention|atmention)(__|")' "$settings" 2>/dev/null; then
-    tmp="$(mktemp "$claude_dir/.settings.json.XXXXXX" 2>/dev/null)" &&
-      sed -E 's/"mcp__(at-mention|atmention)(__|")/"mcp__at-mention-ai\2/g' "$settings" > "$tmp" &&
-      { chmod "$(stat -f %Lp "$settings" 2>/dev/null || stat -c %a "$settings" 2>/dev/null || echo 644)" "$tmp"; mv -f "$tmp" "$settings"; } &&
-      renamed="$renamed rules" || rm -f "$tmp" 2>/dev/null
-  fi
-  if [ -n "$renamed" ]; then echo "amai: Claude Code's @ai MCP server is at-mention-ai now (moved:$renamed); new sessions use it."; else echo "amai: nothing to rename."; fi
-  exit 0
 fi
 
 if [ "$op" != protected ]; then
