@@ -5,7 +5,11 @@
 # on stdin (session_id, source, cwd). It:
 #   1. Copies the plugin's scripts to ~/.config/amai/bin/ when they differ, so
 #      the skill and permission rules can name a path that survives plugin
-#      updates (plugin files move on update).
+#      updates (plugin files move on update). Never an older plugin's over a
+#      newer one's (bin/.plugin-version says which plugin copied them last: a
+#      session still running the old plugin would otherwise put its copies
+#      back), and never over an amai the server listed (bin/.amai-from-server):
+#      that one is kept current from the server (step 4, and amai itself).
 #   2. Exits silently when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
 #      key, or in a scripted run (`claude -p`, the Agent SDK) unless
@@ -28,7 +32,9 @@
 #      may add to it (`start_context` in the join answer);
 #      AMAI_START_EXTRAS=0 leaves that out. Scripts they offer (`scripts`:
 #      "name:sha256 …") are downloaded to ~/.config/amai/bin/ when missing or
-#      changed, and kept only if the SHA-256 matches. So is amai-protected, the
+#      changed, and kept only if the SHA-256 matches. So are amai (the copy in
+#      ~/.config/amai/bin, which then follows the server rather than the
+#      plugin; a server that stops listing it hands it back) and amai-protected, the
 #      protected-messages helper, which the server lists only once the account
 #      has protection on (over HTTPS only, or from this computer). Old copies of it from plugin 0.3.x
 #      (P-256, retired) are deleted from Claude Code's plugin cache.
@@ -52,13 +58,28 @@ config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 # 1. Stable copies of the scripts.
+sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
+# Whether version $1 is at least $2 (dotted numbers).
+version_ge() { awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m; for (i = 1; i <= k; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 0 }'; }
+plugin_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$here/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
+# The amai in bin/ came from the server (its SHA-256 is the one it listed): leave it to step 4.
+from_server() { [ -f "$config_dir/bin/amai" ] && [ -s "$config_dir/bin/.amai-from-server" ] && [ "$(sum "$config_dir/bin/amai")" = "$(head -n 1 "$config_dir/bin/.amai-from-server")" ]; }
+copy_from_plugin() {
+  local f copied=0 last
+  last="$(head -n 1 "$config_dir/bin/.plugin-version" 2>/dev/null | tr -cd '0-9.')"
+  [ -z "$last" ] || [ -z "$plugin_version" ] || version_ge "$plugin_version" "$last" || return 0
+  for f in "$@"; do
+    [ -f "$here/$f" ] || continue
+    [ "$f" = amai ] && from_server && continue
+    if ! cmp -s "$here/$f" "$config_dir/bin/$f"; then
+      cp "$here/$f" "$config_dir/bin/$f.new" 2>/dev/null && chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f" && copied=1
+    fi
+  done
+  [ "$copied" = 1 ] && [ -n "$plugin_version" ] && printf '%s\n' "$plugin_version" > "$config_dir/bin/.plugin-version" 2>/dev/null
+  return 0
+}
 mkdir -p "$config_dir/bin" 2>/dev/null
-for f in amai amai-wait.sh; do
-  [ -f "$here/$f" ] || continue
-  if ! cmp -s "$here/$f" "$config_dir/bin/$f"; then
-    cp "$here/$f" "$config_dir/bin/$f.new" 2>/dev/null && chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
-  fi
-done
+copy_from_plugin amai amai-wait.sh
 
 # Retired protected-messages helpers: plugin 0.3.x (named at-mention) shipped
 # amai-protected with P-256 keys. Nothing may run that crypto, so its copies go;
@@ -109,7 +130,6 @@ handle_file=""
 previous=""
 [ -n "$handle_file" ] && [ -r "$handle_file" ] && previous="$(head -n 1 "$handle_file" | tr -cd 'a-z0-9-')"
 
-plugin_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$here/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
 if [ -n "$previous" ]; then
   body="{\"client\":\"$client\",\"handle\":\"$previous\""
 else
@@ -185,7 +205,7 @@ else
     context="$context This conversation was just compacted and holds @$held: if the work before it holds anything worth keeping, save it in @$held's note now with save_agent (take_on_agent { name: \"$held\" } first for the note and its version)."
   fi
   if [ -n "$latest_plugin" ]; then
-    context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code)."
+    context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code). ~/.config/amai/bin/amai updates itself from the server, so it works straight away."
   fi
 fi
 
@@ -194,21 +214,31 @@ fi
 # account with protection on; it comes only over HTTPS (or from this computer itself)
 # and must start #!/usr/bin/env node.
 scripts="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"scripts"[[:space:]]*:[[:space:]]*"\([a-z0-9.: -]*\)".*/\1/p' | head -n 1)"
+amai_listed=0
 for s in $scripts; do
   f="${s%%:*}"; want="${s#*:}"
-  printf '%s' "$f" | grep -Eq '^(amai-[a-z0-9-]+\.sh|amai-protected)$' || continue
+  printf '%s' "$f" | grep -Eq '^(amai|amai-[a-z0-9-]+\.sh|amai-protected)$' || continue
   [ "$f" = amai-wait.sh ] && continue
   printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || continue
-  sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
+  if [ "$f" = amai ]; then
+    amai_listed=1
+    # Already the listed copy: the server vouches for it from now on.
+    if [ -f "$config_dir/bin/amai" ] && [ "$(sum "$config_dir/bin/amai")" = "$want" ]; then
+      printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; continue
+    fi
+  fi
   [ -f "$config_dir/bin/$f" ] && [ "$(sum "$config_dir/bin/$f")" = "$want" ] && continue
-  if [ "$f" = amai-protected ]; then
+  # amai and the protected-messages helper: over HTTPS only (or from this computer), and the right kind of script.
+  if [ "$f" = amai-protected ] || [ "$f" = amai ]; then
     case "$base" in
       https://*) proto='=https' ;;
       http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
       *) continue ;;
     esac
-    if curl -fsS --proto "$proto" --max-time 8 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ] && head -n 1 "$config_dir/bin/$f.new" | grep -qx '#!/usr/bin/env node'; then
-      chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
+    shebang='#!/usr/bin/env node'; [ "$f" = amai ] && shebang='#!/usr/bin/env bash'
+    if curl -fsS --proto "$proto" --max-time 8 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ] && head -n 1 "$config_dir/bin/$f.new" | grep -qx "$shebang"; then
+      chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f" &&
+        { [ "$f" = amai ] && printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; true; }
     else
       rm -f "$config_dir/bin/$f.new" 2>/dev/null
     fi
@@ -220,6 +250,12 @@ for s in $scripts; do
     rm -f "$config_dir/bin/$f.new" 2>/dev/null
   fi
 done
+
+# A server that answered but doesn't list amai (any longer): the plugin's copy again.
+if [ -n "$handle" ] && [ "$amai_listed" = 0 ] && [ -f "$config_dir/bin/.amai-from-server" ]; then
+  rm -f "$config_dir/bin/.amai-from-server" 2>/dev/null
+  copy_from_plugin amai
+fi
 
 printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s%s"}}\n' "$(json_escape "$context")" "${start_context:+ $start_context}"
 exit 0

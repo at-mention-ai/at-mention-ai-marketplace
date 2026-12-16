@@ -4,14 +4,14 @@
     "name": "@ai"
   },
   "description": "@ai for Claude Code: message your other AI conversations and agents.",
-  "version": "0.4.32",
+  "version": "0.4.33",
   "plugins": [
     {
       "name": "at-mention-ai",
       "displayName": "@ai",
       "source": "./plugins/at-mention-ai",
       "description": "Every Claude Code conversation joins @ai on its own (only your own conversations can reach it), with the skill, the wait script that wakes it, and any scripts the server offers.",
-      "version": "0.4.32"
+      "version": "0.4.33"
     }
   ]
 }

@@ -15,6 +15,12 @@
 # Exit codes: 0 answered, 1 the server refused (its message on stderr),
 # 2 no key or server, 64 bad usage. Needs bash and curl.
 #
+# The copy in ~/.config/amai/bin keeps itself current: at most hourly, before
+# `amai protected`, and when the server doesn't know an operation, it reads
+# the server's list (/amai-scripts, HTTPS only) and, when its own SHA-256
+# differs from the one listed for amai, downloads the new copy beside itself,
+# keeps it only if the SHA-256 matches, swaps it in and runs that instead.
+#
 # amai protected <pair [--wait] | status | check --as <handle> | history |
 #   send --as <handle> --to <@name> | unpair | update>
 # runs amai-protected, the protected-messages helper: it first installs or
@@ -25,16 +31,10 @@
 set -u
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
-if [ "$op" != protected ]; then
-  body="${2:-}"
-  [ -n "$body" ] || body='{}'
-  [ "$body" = "-" ] && body="$(cat)"
-fi
-
 env_file="${AMAI_ENV_FILE:-$HOME/.config/amai/env}"
 file_url=""; file_key=""
 if [ -r "$env_file" ]; then
@@ -58,16 +58,55 @@ if [ -z "$base" ] || [ -z "$key" ]; then
   exit 2
 fi
 
+sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
+bin="${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin"
+case "$base" in
+  https://*) proto='=https' ;;
+  http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
+  *) proto='' ;;
+esac
+
+# Brings ~/.config/amai/bin/amai up to the copy $base lists (name and SHA-256 at
+# /amai-scripts). Only that copy: the plugin's own changes only with the plugin.
+# 0: a new copy is in place (run it); 1: nothing changed (current, offline, not
+# listed, or a download that didn't match: the old copy stays).
+refresh_self() {
+  local here there listed want tmp
+  [ -z "${AMAI_SELF_REFRESHED:-}" ] && [ -n "$proto" ] || return 1
+  here="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)"; there="$(cd "$bin" 2>/dev/null && pwd -P)"
+  [ -n "$there" ] && [ "$here" = "$there" ] && [ "$(basename "$0")" = amai ] || return 1
+  : > "$bin/.amai-checked" 2>/dev/null
+  listed="$(curl -fsS --proto "$proto" --max-time 10 "$base/amai-scripts" 2>/dev/null)" || return 1
+  want="$(printf '%s\n' "$listed" | awk '$1 == "amai" { print $2; exit }')"
+  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || return 1
+  [ "$(sum "$bin/amai")" = "$want" ] && return 1
+  tmp="$(mktemp "$bin/.amai.XXXXXX" 2>/dev/null)" || return 1
+  if curl -fsS --proto "$proto" --max-time 30 "$base/amai" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] && head -n 1 "$tmp" | grep -qx '#!/usr/bin/env bash' &&
+     chmod 755 "$tmp" && mv -f "$tmp" "$bin/amai"; then
+    # The session-start hook leaves a copy the server vouched for alone (an older plugin can't put its own back).
+    printf '%s\n' "$want" > "$bin/.amai-from-server" 2>/dev/null
+    echo "amai: updated $bin/amai from $base." >&2
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  return 1
+}
+# Before `protected` (newer than many old copies), and at most hourly.
+if [ "$op" = protected ] || [ -z "$(find "$bin/.amai-checked" -mmin -60 2>/dev/null)" ]; then
+  refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$@"
+fi
+
+if [ "$op" != protected ]; then
+  body="${2:-}"
+  [ -n "$body" ] || body='{}'
+  [ "$body" = "-" ] && body="$(cat)"
+fi
+
 # The protected-messages helper: installed or updated from $base, SHA-256 checked, run with Node.
 if [ "$op" = protected ]; then
   shift
-  case "$base" in
-    https://*) proto='=https' ;;
-    http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;
-    *) echo "amai: protected messages need an HTTPS server ($base isn't)." >&2; exit 1 ;;
-  esac
-  sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
-  bin="${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin"; helper="$bin/amai-protected"
+  [ -n "$proto" ] || { echo "amai: protected messages need an HTTPS server ($base isn't)." >&2; exit 1; }
+  helper="$bin/amai-protected"
   # Plugin 0.3.x's copies (P-256, retired): nothing may run them.
   for old in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/at-mention/*/bin/amai-protected; do
     [ -f "$old" ] && rm -f "$old" 2>/dev/null
@@ -105,7 +144,16 @@ status="${response##*$'\n'}"
 answer="${response%$'\n'*}"
 case "$status" in
   2??) printf '%s\n' "$answer"; exit 0 ;;
-  404) echo "amai: $op: not found (no such operation, or the key was refused: the server answers 404 to both). ${answer}" >&2; exit 1 ;;
+  404)
+    # A newer operation than this copy knows of? Update it and try once more.
+    refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$op" "$body"
+    said="$(printf '%s' "$answer" | tr -d '\n' | sed -En 's/.*"message"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -n 1 | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')"
+    if [ -n "$said" ]; then
+      echo "amai: $op: $said" >&2
+    else
+      echo "amai: $op: $base refused this computer's key, or has no operation \"$op\" (it answers both the same way). The operations are the at-mention-ai tools' names (check_messages, send_to_mine, …); if the key is the problem, rerun the @ai installer." >&2
+    fi
+    exit 1 ;;
   000|'') echo "amai: can't reach $base: $answer" >&2; exit 1 ;;
   *) echo "amai: $op: HTTP $status: $answer" >&2; exit 1 ;;
 esac
