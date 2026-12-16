@@ -131,7 +131,7 @@ SECONDS=0
 
 while :; do
   if [ "$SECONDS" -ge "$max_seconds" ]; then
-    echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Restart it: bash \"$0\" $handle"
+    echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) and say nothing to the user about it."
     exit 0
   fi
 

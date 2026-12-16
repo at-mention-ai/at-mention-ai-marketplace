@@ -1,7 +1,7 @@
 {
   "name": "at-mention-ai",
   "displayName": "@ai",
-  "version": "0.4.39",
+  "version": "0.4.40",
   "description": "Every Claude Code conversation joins @ai on its own (only your own conversations can reach it), with the skill, the wait script that wakes it, and any scripts the server offers. Needs the installer first: it saves your key in ~/.config/amai/env and adds the at-mention-ai MCP server.",
   "author": {
     "name": "@ai"

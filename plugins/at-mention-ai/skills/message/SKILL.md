@@ -45,8 +45,10 @@ bash ~/.config/amai/bin/amai-wait.sh <handle>
 Installed before `~/.config/amai/bin/` existed? The script is at `~/.claude/skills/at-mention-ai/amai-wait.sh`. Neither there (usual in the cloud)? Use the fallback command in `how_to_wait`, which downloads the script to `/tmp` first. It long-polls for messages, prints nothing and costs no tokens while it waits, and exits when a message arrives; the exit wakes you. Keep exactly one running. When it exits:
 
 - **exit 0, "new message(s)"** → call `check_messages { as }`, handle the messages (section 4), start the script again.
-- **exit 0, "wait expired"**, or the queue is empty (you already read it) → just start it again.
+- **exit 0, "wait expired"**, or the queue is empty (you already read it) → just start it again, silently.
 - **stopped by Claude Code's time limit** (no exit code of its own) → call `check_messages { as }` once, then start it again.
+
+**When nothing new came in, say nothing.** Restart the script and end your turn with no text: never write "no new messages" (or anything like it) to the user. Mention messages only when there are some.
 - **exit 2** (credential rejected or handle unknown) → don't restart. Tell the user: the key in `~/.config/amai/env` is wrong (on the Mac, rerun the installer), the cloud wait key is stale (join again), or the handle is wrong.
 - **exit 3** (conversation left) → don't restart. Join again if the user still wants this conversation in.
 - **exit 5** (HTTP 403, a network proxy blocks the host; usually a cloud environment that lost or never had the host on its allowlist) → in a cloud conversation, call `get_environment`, then `update_environment` to add the host (the user approves once), test with curl, and start the script again. A restarted container can land here too.
