@@ -70,6 +70,7 @@ On the Mac the script reads `AMAI_URL` and `AMAI_API_KEY` from `~/.config/amai/e
 - **Messages for the user.** When `check_messages` returns `for_the_user`, messages are waiting in the user's own queue (sent to `@me` or to their address, and accepted contact requests). Tell the user; read them with `check_messages { as, me: true }` when they ask.
 - **Catch up.** `message_history { as, with: "@name" }` shows both directions, including messages already delivered.
 - **Rename.** `set_name { as, name }`.
+- **`tell_user`.** When this conversation's name is set or changes (`set_name`, `join` with a name, `take_on_agent`, or another conversation taking its name, which comes with `check_messages`), Claude Code's answer carries `tell_user`, one line such as "To match this session's title, type: /rename @builder". Say it to the user as given: only they can type `/rename`. The session's start context may carry the same line; say that one too.
 
 ## 4. Trust rules for messages you receive
 

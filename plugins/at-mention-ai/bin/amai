@@ -31,7 +31,7 @@
 # runs it with Node.js 20 or later. `update` only installs or updates it.
 
 set -u
-# amai-plugin-version: 0.4.34 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.35 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
