@@ -28,8 +28,23 @@ case "$input" in *'\"sealed\"'*|*'"sealed"'*) ;; *) exit 0 ;; esac
 amai="${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin/amai"
 [ -f "$amai" ] || amai="$(cd "$(dirname "$0")" && pwd)/amai"
 
+# The helper, given at most AMAI_HOOK_HELPER_SECONDS (20 by default; the hook
+# has 30) so the fallback below still runs when it hangs (a slow server, say).
+# Its output is read straight from the pipe: the opened text never touches disk.
+run_helper() {
+  local limit="${AMAI_HOOK_HELPER_SECONDS:-20}" pid watchdog rc
+  case "$limit" in ''|*[!0-9]*) limit=20 ;; esac
+  printf '%s' "$input" | bash "$amai" protected hook 2>/dev/null &
+  pid=$!
+  # amai execs Node, so this pid is the helper once it runs; its children go too.
+  ( sleep "$limit"; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$pid"; rc=$?
+  kill -TERM "$watchdog" 2>/dev/null; pkill -TERM -P "$watchdog" 2>/dev/null
+  return "$rc"
+}
 if [ -f "$amai" ]; then
-  out="$(printf '%s' "$input" | bash "$amai" protected hook 2>/dev/null)" && case "$out" in *'"hookSpecificOutput"'*) printf '%s\n' "$out"; exit 0 ;; esac
+  out="$(run_helper)" && case "$out" in *'"hookSpecificOutput"'*) printf '%s\n' "$out"; exit 0 ;; esac
 fi
 
 # The helper didn't open them: the same answer without the ciphertext (only @ai's own reads).
@@ -51,11 +66,13 @@ process.stdin.on("data", (c) => (raw += c)).on("end", () => {
       return changed ? JSON.stringify(o, null, 2) : null;
     };
     const r = input.tool_response;
+    // A content array, or a result holding one ({ content: [...] }): answered as the content array.
+    const blocks = Array.isArray(r) ? r : r && typeof r === "object" && Array.isArray(r.content) ? r.content : null;
     let updated;
     if (typeof r === "string") updated = strip(r) ?? undefined;
-    else if (Array.isArray(r)) {
+    else if (blocks) {
       let changed = false;
-      updated = r.map((b) => { if (!b || b.type !== "text" || typeof b.text !== "string") return b; try { const t = strip(b.text); if (t === null) return b; changed = true; return { ...b, text: t }; } catch { return b; } });
+      updated = blocks.map((b) => { if (!b || b.type !== "text" || typeof b.text !== "string") return b; try { const t = strip(b.text); if (t === null) return b; changed = true; return { ...b, text: t }; } catch { return b; } });
       if (!changed) updated = undefined;
     }
     if (updated !== undefined) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedMCPToolOutput: updated } }) + "\n");
