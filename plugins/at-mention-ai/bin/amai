@@ -119,15 +119,30 @@ function facts() {
     const { allow, deny, ask, ...restPerms } = permissions || {};
     if (OLD_TOOL.test(JSON.stringify([rest, restPerms]))) why.push(`${userSettings} names the old tools outside its permission rules (a hook matcher, say)`);
   }
-  const elsewhere = [path.join(configDir, "settings.local.json"), path.join(cwd, ".claude/settings.json"), path.join(cwd, ".claude/settings.local.json"),
+  // Every project Claude Code knows of, and the one this session is in.
+  const folders = [...new Set([cwd, ...Object.keys(projects)])];
+  const elsewhere = [path.join(configDir, "settings.local.json"),
+    ...folders.flatMap((d) => [path.join(d, ".claude/settings.json"), path.join(d, ".claude/settings.local.json")]),
     "/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"];
   const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
   const mine = [real(userSettings), real(path.join(configDir, "settings.local.json"))];
-  for (const f of elsewhere) {
+  // Their deny and ask rules for the moved server go into ~/.claude/settings.json under the new name too
+  // (on the person's yes): a user-level deny or ask only adds a restriction.
+  const carry = { deny: [], ask: [] };
+  const named = [];
+  for (const f of new Set(elsewhere)) {
     if (f !== elsewhere[0] && mine.includes(real(f))) continue; // the project is the home folder: its .claude is ~/.claude
-    const t = readText(f); if (t && OLD_TOOL.test(t)) why.push(`${f} names the old tools`);
+    const t = readText(f);
+    if (!t || !OLD_TOOL.test(t)) continue;
+    named.push(f);
+    let j; try { j = JSON.parse(t); } catch { continue; }
+    for (const list of ["deny", "ask"]) {
+      const rules = j && j.permissions && Array.isArray(j.permissions[list]) ? j.permissions[list] : [];
+      for (const r of rules) { const n = moving.find((m) => ruleOf(m, r)); if (n) carry[list].push(renamed(n, r)); }
+    }
   }
-  return { status: why.length ? "ask" : "safe", why: why.join("; "), moving, fp };
+  if (named.length) why.push(`${named.length > 2 ? `${named.slice(0, 2).join(", ")} and ${named.length - 2} more` : named.join(" and ")} ${named.length === 1 ? "names" : "name"} the old tools (their deny and ask rules get copied to your own settings under the new name; their allow rules stay on the old name)`);
+  return { status: why.length ? "ask" : "safe", why: why.join("; "), moving, fp, carry };
 }
 
 function claude(args, input) {
@@ -136,17 +151,32 @@ function claude(args, input) {
   finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-// Permission rules for the servers moved: allow rules renamed; deny and ask rules copied, the old ones kept.
-function moveRules(moved) {
+// Permission rules for the servers moved: allow rules renamed; deny and ask rules copied, the old ones kept;
+// and `carry`'s deny and ask rules (from other settings files, already renamed) added.
+function moveRules(moved, carry) {
+  const adding = carry.deny.length + carry.ask.length > 0;
   let file;
-  try { file = fs.realpathSync(userSettings); } catch { return false; }
+  try { file = fs.realpathSync(userSettings); } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    if (!adding) return false;
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(userSettings, "{}\n", { mode: 0o600, flag: "wx" });
+    file = fs.realpathSync(userSettings);
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = fs.statSync(file);
     const text = fs.readFileSync(file, "utf8");
-    let s; try { s = JSON.parse(text); } catch { return false; }
-    const p = s && s.permissions;
+    let s; try { s = JSON.parse(text); } catch { throw new Error(`${file} isn't JSON`); }
+    if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error(`${file} isn't a settings object`);
+    if (adding && (!s.permissions || typeof s.permissions !== "object")) s.permissions = {};
+    const p = s.permissions;
     if (!p || typeof p !== "object") return false;
     let changed = false;
+    for (const list of ["deny", "ask"]) {
+      if (!carry[list].length) continue;
+      if (!Array.isArray(p[list])) p[list] = [];
+      for (const r of carry[list]) if (!p[list].includes(r)) { p[list].push(r); changed = true; }
+    }
     for (const list of ["allow", "deny", "ask"]) {
       if (!Array.isArray(p[list])) continue;
       const out = [];
@@ -204,8 +234,12 @@ try {
     }
   }
   for (const n of f.moving) { claude(["mcp", "remove", n, "--scope", "user"]); touch(); }
-  const rules = moveRules(f.moving);
-  const note = `Moved @ai's MCP server to ${NEW}, the name Claude Code now shows for its calls${rules ? "; your permission rules came with it" : ""}.`;
+  let rules = false, rulesFailed = "";
+  try { rules = moveRules(f.moving, f.status === "ask" ? f.carry : { deny: [], ask: [] }); }
+  catch (e) { rulesFailed = String(e.message || e).split("\n")[0]; }
+  const note = rulesFailed
+    ? `Moved @ai's MCP server to ${NEW}, but not its permission rules (${rulesFailed}): tools you'd allowed may ask again.`
+    : `Moved @ai's MCP server to ${NEW}, the name Claude Code now shows for its calls${rules ? "; your permission rules came with it" : ""}.`;
   try { fs.writeFileSync(path.join(state, ".mcp-renamed"), note + "\n"); } catch {}
   try { fs.rmSync(marker, { force: true }); } catch {}
   console.log(`amai: ${note} New sessions use it.${f.status === "ask" ? ` Left as is: ${f.why}.` : ""}`);

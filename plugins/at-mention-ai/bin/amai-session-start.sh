@@ -17,8 +17,9 @@
 #   1b. An MCP server still under @ai's old name (at-mention, atmention): moved
 #      to at-mention-ai in the background when that's safe (`amai rename-mcp`),
 #      else one line asking the model to offer the move; the next session says
-#      it moved. Not in scripted runs.
-#   2. Exits silently when AMAI_AUTOJOIN=0 (environment, a project's
+#      it moved. Not in scripted runs; it does run with AMAI_AUTOJOIN=0 (the
+#      move is about Claude Code's own settings, not joining).
+#   2. Exits (silently, but for 1b's line) when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
 #      key, or in a scripted run (`claude -p`, the Agent SDK) unless
 #      AMAI_AUTOJOIN_SCRIPTED=1.
