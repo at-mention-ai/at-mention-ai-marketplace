@@ -29,12 +29,21 @@
 # updates ~/.config/amai/bin/amai-protected from the same server (HTTPS only),
 # kept only if its SHA-256 is the one the server lists at /amai-scripts, then
 # runs it with Node.js 20 or later. `update` only installs or updates it.
+#
+# amai rename-mcp moves Claude Code's @ai MCP server from its old names
+# (at-mention until 2026-12-13, atmention before that) to at-mention-ai, so
+# Claude Code says "Calling at-mention-ai": it adds at-mention-ai (user scope,
+# this server, the saved key) and removes the old entry, only when that entry
+# points at this same server. Permission rules in ~/.claude/settings.json move
+# with it (mcp__at-mention__… to mcp__at-mention-ai__…, allow and deny alike),
+# never more than were there. Takes effect in new sessions. The plugin's
+# session-start hook runs it; nothing to do when there is no old name.
 
 set -u
-# amai-plugin-version: 0.4.35 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.36 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
@@ -103,6 +112,45 @@ vouched() { [ -s "$bin/.amai-from-server" ] && [ "$(sum "$bin/amai")" = "$(head 
 if [ "$op" = protected ] || [ -z "$(find "$bin/.amai-checked" -mmin -60 2>/dev/null)" ] ||
    { [ -z "$(find "$bin/.amai-checked" -mmin -1 2>/dev/null)" ] && ! vouched; }; then
   refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$@"
+fi
+
+# Claude Code's MCP server under its old names, moved to at-mention-ai (see the top).
+if [ "$op" = rename-mcp ]; then
+  command -v claude >/dev/null 2>&1 || { echo "amai: Claude Code (claude) isn't on PATH." >&2; exit 1; }
+  claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  claude_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  settings="$claude_dir/settings.json"
+  # One at a time (several sessions may start at once); a lock older than 5 minutes is left over.
+  lock="$bin/.rename-mcp.lock"
+  mkdir -p "$bin" 2>/dev/null
+  [ -d "$lock" ] && [ -z "$(find "$lock" -maxdepth 0 -mmin -5 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+  mkdir "$lock" 2>/dev/null || { echo "amai: another rename-mcp is running." >&2; exit 0; }
+  trap 'rmdir "$lock" 2>/dev/null' EXIT
+  url="$base/api/mcp"
+  renamed=""
+  for old in at-mention atmention; do
+    grep -q "\"$old\"[[:space:]]*:" "$claude_json" 2>/dev/null || continue
+    # Its user-scope entry, and only if it points at this server (the key in env is this server's).
+    got="$(claude mcp get "$old" 2>/dev/null)" || continue
+    printf '%s\n' "$got" | grep -q 'Scope: User' || continue
+    printf '%s\n' "$got" | grep -qxF "  URL: $url" || continue
+    if ! claude mcp get at-mention-ai >/dev/null 2>&1; then
+      claude mcp add --transport http --scope user at-mention-ai "$url" --header "Authorization: Bearer $key" >/dev/null 2>&1 ||
+        { echo "amai: couldn't add the at-mention-ai MCP server; $old stays." >&2; exit 1; }
+    fi
+    claude mcp remove "$old" --scope user >/dev/null 2>&1 || true
+    renamed="$renamed $old"
+  done
+  # The permission rules the installer wrote (or the person added) under the old names, renamed in place:
+  # the same tools, allowed or denied as before.
+  if [ -f "$settings" ] && grep -qE '"mcp__(at-mention|atmention)(__|")' "$settings" 2>/dev/null; then
+    tmp="$(mktemp "$claude_dir/.settings.json.XXXXXX" 2>/dev/null)" &&
+      sed -E 's/"mcp__(at-mention|atmention)(__|")/"mcp__at-mention-ai\2/g' "$settings" > "$tmp" &&
+      { chmod "$(stat -f %Lp "$settings" 2>/dev/null || stat -c %a "$settings" 2>/dev/null || echo 644)" "$tmp"; mv -f "$tmp" "$settings"; } &&
+      renamed="$renamed rules" || rm -f "$tmp" 2>/dev/null
+  fi
+  if [ -n "$renamed" ]; then echo "amai: Claude Code's @ai MCP server is at-mention-ai now (moved:$renamed); new sessions use it."; else echo "amai: nothing to rename."; fi
+  exit 0
 fi
 
 if [ "$op" != protected ]; then

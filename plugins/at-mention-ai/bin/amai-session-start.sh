@@ -14,6 +14,9 @@
 #      Plugins before 0.4.33 copy theirs over unconditionally, through
 #      bin/<name>.new: those are made read-only directories, so their copy
 #      fails and the current scripts stay.
+#   1b. Moves an MCP server still under @ai's old name (at-mention, atmention)
+#      to at-mention-ai, permission rules included (`amai rename-mcp`, in the
+#      background), so Claude Code says "Calling at-mention-ai".
 #   2. Exits silently when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
 #      key, or in a scripted run (`claude -p`, the Agent SDK) unless
@@ -115,6 +118,17 @@ if [ -r "$env_file" ]; then
     esac
   done < "$env_file"
 fi
+
+# 1b. @ai's MCP server under an old name (at-mention, atmention; the installer
+#     names it at-mention-ai since 2026-12-13, but only a rerun moved it): moved
+#     to at-mention-ai, with its permission rules, so Claude Code says "Calling
+#     at-mention-ai" from the next session on. In the background (it runs
+#     `claude mcp`, a few seconds), and only when an old name is there.
+if grep -qE '"(at-mention|atmention)"[[:space:]]*:' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null ||
+   grep -qE '"mcp__(at-mention|atmention)(__|")' "$claude_dir/settings.json" 2>/dev/null; then
+  nohup bash "$here/amai" rename-mcp </dev/null >/dev/null 2>&1 &
+fi
+
 [ "${AMAI_AUTOJOIN:-1}" = "0" ] && exit 0
 base="${AMAI_URL:-}"; base="${base%/}"
 key="${AMAI_API_KEY:-}"
