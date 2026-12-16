@@ -24,7 +24,7 @@
 # that instead.
 #
 # amai protected <pair [--wait] | status | check --as <handle> | history |
-#   send --as <handle> --to <@name> | unpair | update>
+#   send --as <handle> --to <@name> | hook | unpair | update>
 # runs amai-protected, the protected-messages helper: it first installs or
 # updates ~/.config/amai/bin/amai-protected from the same server (HTTPS only),
 # kept only if its SHA-256 is the one the server lists at /amai-scripts, then
@@ -34,14 +34,14 @@
 # server from its old names (at-mention until 2026-12-13, atmention before
 # that) to at-mention-ai, so Claude Code says "Calling at-mention-ai". Only a
 # user-scope entry pointing at the server in ~/.config/amai/env moves, copied
-# as it is (claude mcp add-json, on stdin); allow rules in
+# as it is (claude mcp add-json); allow rules in
 # ~/.claude/settings.json are renamed, deny and ask rules copied (the old ones
 # stay). `check` says none, skip, safe or ask; `apply` moves only the safe
 # case (nothing else names the old tools); `apply-asked` (the default) is for
 # after the person said yes. Needs Node.js. Takes effect in new sessions.
 
 set -u
-# amai-plugin-version: 0.4.36 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.38 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
