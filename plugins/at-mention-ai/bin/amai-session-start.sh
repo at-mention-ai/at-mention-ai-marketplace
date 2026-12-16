@@ -14,7 +14,12 @@
 #      Plugins before 0.4.33 copy theirs over unconditionally, through
 #      bin/<name>.new: those are made read-only directories, so their copy
 #      fails and the current scripts stay.
-#   2. Exits silently when AMAI_AUTOJOIN=0 (environment, a project's
+#   1b. An MCP server still under @ai's old name (at-mention, atmention): moved
+#      to at-mention-ai in the background when that's safe (`amai rename-mcp`),
+#      else one line asking the model to offer the move; the next session says
+#      it moved. Not in scripted runs; it does run with AMAI_AUTOJOIN=0 (the
+#      move is about Claude Code's own settings, not joining).
+#   2. Exits (silently, but for 1b's line) when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
 #      key, or in a scripted run (`claude -p`, the Agent SDK) unless
 #      AMAI_AUTOJOIN_SCRIPTED=1.
@@ -115,10 +120,6 @@ if [ -r "$env_file" ]; then
     esac
   done < "$env_file"
 fi
-[ "${AMAI_AUTOJOIN:-1}" = "0" ] && exit 0
-base="${AMAI_URL:-}"; base="${base%/}"
-key="${AMAI_API_KEY:-}"
-[ -n "$base" ] && [ -n "$key" ] || exit 0
 
 # A scripted run: Claude Code sets CLAUDE_CODE_ENTRYPOINT=sdk-cli under
 # `claude -p` and sdk-ts / sdk-py under the Agent SDK (cli when interactive;
@@ -130,6 +131,40 @@ if [ "$scripted" = 0 ]; then
   parent_args=" $(ps -o args= -p "$PPID" 2>/dev/null) "
   case "$parent_args" in *claude*" -p "*|*claude*" --print "*|*claude*" --print="*) scripted=1 ;; esac
 fi
+
+# 1b. @ai's MCP server under an old name (at-mention, atmention; the installer
+#     names it at-mention-ai since 2026-12-13, but only a rerun moved it), so
+#     Claude Code says "Calling at-mention". `amai rename-mcp check` (Node, reads
+#     files only) says whether a move is safe: one user-scope entry at the
+#     server in ~/.config/amai/env, and nothing else naming the old tools. Safe:
+#     moved in the background (`claude mcp` takes a few seconds), and the next
+#     session says so in one line. Anything else: one line asking the model to
+#     offer the move, once. Not in scripted runs.
+rename_note=""
+if [ "$scripted" = 0 ]; then
+  moved_note="$HOME/.config/amai/.mcp-renamed"
+  if [ -s "$moved_note" ]; then
+    rename_note="@ai: tell the user this, in one line: \"$(head -n 1 "$moved_note" | tr -d '"\\')\""
+    rm -f "$moved_note" 2>/dev/null
+  fi
+  if grep -qE '"(at-mention|atmention)"[[:space:]]*:' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null; then
+    rename="$(cd "$(field cwd)" 2>/dev/null; bash "$here/amai" rename-mcp check 2>/dev/null | head -n 1)"
+    case "$rename" in
+      safe) (cd / && nohup bash "$here/amai" rename-mcp apply </dev/null >/dev/null 2>&1 &) ;;
+      "ask "*) rename_note="${rename_note:+$rename_note }@ai: this computer's @ai MCP server still has its old name (at-mention), so Claude Code says \"Calling at-mention\". It wasn't moved on its own because ${rename#ask }. Offer the user, in one line, to move it to at-mention-ai; only if they say yes, run \`bash ~/.config/amai/bin/amai rename-mcp\` and tell them, in plain words, what it says." ;;
+    esac
+  fi
+fi
+# Exits early, still saying what 1b has to say.
+finish_early() {
+  [ -n "$rename_note" ] && printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$(json_escape "$rename_note")"
+  exit 0
+}
+
+[ "${AMAI_AUTOJOIN:-1}" = "0" ] && finish_early
+base="${AMAI_URL:-}"; base="${base%/}"
+key="${AMAI_API_KEY:-}"
+[ -n "$base" ] && [ -n "$key" ] || finish_early
 [ "$scripted" = 1 ] && [ "${AMAI_AUTOJOIN_SCRIPTED:-0}" != "1" ] && exit 0
 
 # 3. Join.
@@ -271,5 +306,6 @@ if [ -n "$handle" ] && [ "$amai_listed" = 0 ] && [ -f "$config_dir/bin/.amai-fro
   copy_from_plugin amai
 fi
 
+context="$rename_note${rename_note:+ }$context"
 printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s%s"}}\n' "$(json_escape "$context")" "${start_context:+ $start_context}"
 exit 0
