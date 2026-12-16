@@ -15,11 +15,13 @@
 # Exit codes: 0 answered, 1 the server refused (its message on stderr),
 # 2 no key or server, 64 bad usage. Needs bash and curl.
 #
-# The copy in ~/.config/amai/bin keeps itself current: at most hourly, before
-# `amai protected`, and when the server doesn't know an operation, it reads
-# the server's list (/amai-scripts, HTTPS only) and, when its own SHA-256
-# differs from the one listed for amai, downloads the new copy beside itself,
-# keeps it only if the SHA-256 matches, swaps it in and runs that instead.
+# The copy in ~/.config/amai/bin keeps itself current: at its first run after
+# something else put it there (an older plugin's hook, say), then at most
+# hourly, before `amai protected`, and when the server doesn't know an
+# operation, it reads the server's list (/amai-scripts, HTTPS only) and, when
+# its own SHA-256 differs from the one listed for amai, downloads the new copy
+# beside itself, keeps it only if the SHA-256 matches, swaps it in and runs
+# that instead.
 #
 # amai protected <pair [--wait] | status | check --as <handle> | history |
 #   send --as <handle> --to <@name> | unpair | update>
@@ -29,9 +31,10 @@
 # runs it with Node.js 20 or later. `update` only installs or updates it.
 
 set -u
+# amai-plugin-version: 0.4.34 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
@@ -79,7 +82,8 @@ refresh_self() {
   listed="$(curl -fsS --proto "$proto" --max-time 10 "$base/amai-scripts" 2>/dev/null)" || return 1
   want="$(printf '%s\n' "$listed" | awk '$1 == "amai" { print $2; exit }')"
   printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || return 1
-  [ "$(sum "$bin/amai")" = "$want" ] && return 1
+  # Already the listed copy: the server vouches for it, so the next run needn't ask.
+  if [ "$(sum "$bin/amai")" = "$want" ]; then printf '%s\n' "$want" > "$bin/.amai-from-server" 2>/dev/null; return 1; fi
   tmp="$(mktemp "$bin/.amai.XXXXXX" 2>/dev/null)" || return 1
   if curl -fsS --proto "$proto" --max-time 30 "$base/amai" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] && head -n 1 "$tmp" | grep -qx '#!/usr/bin/env bash' &&
      chmod 755 "$tmp" && mv -f "$tmp" "$bin/amai"; then
@@ -91,8 +95,13 @@ refresh_self() {
   rm -f "$tmp" 2>/dev/null
   return 1
 }
-# Before `protected` (newer than many old copies), and at most hourly.
-if [ "$op" = protected ] || [ -z "$(find "$bin/.amai-checked" -mmin -60 2>/dev/null)" ]; then
+# Before `protected` (newer than many old copies), at most hourly, and, at most
+# once a minute, while this copy isn't the one the server last vouched for
+# (something else put it here: an older plugin's hook copies its own amai over
+# this one at every session start).
+vouched() { [ -s "$bin/.amai-from-server" ] && [ "$(sum "$bin/amai")" = "$(head -n 1 "$bin/.amai-from-server")" ]; }
+if [ "$op" = protected ] || [ -z "$(find "$bin/.amai-checked" -mmin -60 2>/dev/null)" ] ||
+   { [ -z "$(find "$bin/.amai-checked" -mmin -1 2>/dev/null)" ] && ! vouched; }; then
   refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$@"
 fi
 

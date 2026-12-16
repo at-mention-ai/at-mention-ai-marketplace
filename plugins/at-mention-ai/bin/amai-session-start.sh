@@ -6,10 +6,14 @@
 #   1. Copies the plugin's scripts to ~/.config/amai/bin/ when they differ, so
 #      the skill and permission rules can name a path that survives plugin
 #      updates (plugin files move on update). Never an older plugin's over a
-#      newer one's (bin/.plugin-version says which plugin copied them last: a
+#      newer one's (bin/.plugin-version says which plugin copied them last,
+#      and each copy's "amai-plugin-version" line which plugin it came from: a
 #      session still running the old plugin would otherwise put its copies
 #      back), and never over an amai the server listed (bin/.amai-from-server):
 #      that one is kept current from the server (step 4, and amai itself).
+#      Plugins before 0.4.33 copy theirs over unconditionally, through
+#      bin/<name>.new: those are made read-only directories, so their copy
+#      fails and the current scripts stay.
 #   2. Exits silently when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
 #      key, or in a scripted run (`claude -p`, the Agent SDK) unless
@@ -64,21 +68,31 @@ version_ge() { awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(
 plugin_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$here/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
 # The amai in bin/ came from the server (its SHA-256 is the one it listed): leave it to step 4.
 from_server() { [ -f "$config_dir/bin/amai" ] && [ -s "$config_dir/bin/.amai-from-server" ] && [ "$(sum "$config_dir/bin/amai")" = "$(head -n 1 "$config_dir/bin/.amai-from-server")" ]; }
+# The plugin version a copy came from (its "amai-plugin-version" line; none before 0.4.34).
+copy_version() { sed -n 's/^# amai-plugin-version: \([0-9.]*\).*/\1/p' "$1" 2>/dev/null | head -n 1; }
 copy_from_plugin() {
-  local f copied=0 last
+  local f copied=0 last theirs tmp
   last="$(head -n 1 "$config_dir/bin/.plugin-version" 2>/dev/null | tr -cd '0-9.')"
   [ -z "$last" ] || [ -z "$plugin_version" ] || version_ge "$plugin_version" "$last" || return 0
   for f in "$@"; do
     [ -f "$here/$f" ] || continue
     [ "$f" = amai ] && from_server && continue
-    if ! cmp -s "$here/$f" "$config_dir/bin/$f"; then
-      cp "$here/$f" "$config_dir/bin/$f.new" 2>/dev/null && chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f" && copied=1
-    fi
+    cmp -s "$here/$f" "$config_dir/bin/$f" && continue
+    # Never an older copy over a newer one.
+    theirs="$(copy_version "$config_dir/bin/$f")"
+    [ -n "$theirs" ] && [ -n "$plugin_version" ] && ! version_ge "$plugin_version" "$theirs" && continue
+    tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
+    if cp "$here/$f" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f"; then copied=1; else rm -f "$tmp" 2>/dev/null; fi
   done
   [ "$copied" = 1 ] && [ -n "$plugin_version" ] && printf '%s\n' "$plugin_version" > "$config_dir/bin/.plugin-version" 2>/dev/null
   return 0
 }
 mkdir -p "$config_dir/bin" 2>/dev/null
+# Older plugins' hooks copy amai and amai-wait.sh in through <name>.new with
+# no version check: a read-only directory there makes that copy fail.
+for f in amai amai-wait.sh; do
+  [ -d "$config_dir/bin/$f.new" ] || { rm -f "$config_dir/bin/$f.new" 2>/dev/null; mkdir -m 555 "$config_dir/bin/$f.new" 2>/dev/null; }
+done
 copy_from_plugin amai amai-wait.sh
 
 # Retired protected-messages helpers: plugin 0.3.x (named at-mention) shipped
@@ -236,12 +250,12 @@ for s in $scripts; do
       *) continue ;;
     esac
     shebang='#!/usr/bin/env node'; [ "$f" = amai ] && shebang='#!/usr/bin/env bash'
-    if curl -fsS --proto "$proto" --max-time 8 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ] && head -n 1 "$config_dir/bin/$f.new" | grep -qx "$shebang"; then
-      chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f" &&
+    tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
+    if curl -fsS --proto "$proto" --max-time 8 "$base/$f" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] && head -n 1 "$tmp" | grep -qx "$shebang"; then
+      chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f" &&
         { [ "$f" = amai ] && printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; true; }
-    else
-      rm -f "$config_dir/bin/$f.new" 2>/dev/null
     fi
+    rm -f "$tmp" 2>/dev/null
     continue
   fi
   if curl -fsS --max-time 3 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ]; then

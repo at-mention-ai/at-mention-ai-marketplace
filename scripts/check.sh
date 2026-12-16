@@ -7,6 +7,9 @@
 # 2. The versions agree: plugin.json, and the marketplace's own and its entry's.
 # 3. No secrets: gitleaks and trufflehog over the history and the working tree.
 #    Both must be installed (brew install gitleaks trufflehog).
+# 2b. bin/amai and bin/amai-wait.sh name that version on their
+#    "amai-plugin-version" line (the session-start hook won't put an older
+#    copy over a newer one by it).
 # 4. The standalone skill (skills/at-mention-ai/SKILL.md, for servers to serve
 #    and for claude.ai's skill upload) is the plugin's skill apart from its
 #    name and how it's invoked.
@@ -25,6 +28,11 @@ claude plugin validate plugins/at-mention-ai >/dev/null || fail "claude plugin v
 v_plugin=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' plugins/at-mention-ai/.claude-plugin/plugin.json)
 v_market=$(grep -o '"version": "[^"]*"' .claude-plugin/marketplace.json | cut -d'"' -f4 | sort -u)
 [ -n "$v_plugin" ] && [ "$v_market" = "$v_plugin" ] || fail "versions disagree: plugin.json $v_plugin, marketplace.json $(echo $v_market)"
+
+for f in amai amai-wait.sh; do
+  v_copy=$(sed -n 's/^# amai-plugin-version: \([0-9.]*\).*/\1/p' "plugins/at-mention-ai/bin/$f" | head -n 1)
+  [ "$v_copy" = "$v_plugin" ] || fail "plugins/at-mention-ai/bin/$f says amai-plugin-version ${v_copy:-(none)}, not $v_plugin: bump it with the plugin"
+done
 
 standalone() { sed -e '/^name: /d' -e 's#/at-mention-ai:message#/at-mention-ai#g' "$1"; }
 grep -qx 'name: at-mention-ai' skills/at-mention-ai/SKILL.md || fail "skills/at-mention-ai/SKILL.md isn't named at-mention-ai"
