@@ -41,7 +41,7 @@
 # after the person said yes. Needs Node.js. Takes effect in new sessions.
 
 set -u
-# amai-plugin-version: 0.4.40 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.41 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
