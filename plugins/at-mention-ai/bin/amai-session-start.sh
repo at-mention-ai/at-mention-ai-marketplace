@@ -19,6 +19,13 @@
 #      else one line asking the model to offer the move; the next session says
 #      it moved. Not in scripted runs; it does run with AMAI_AUTOJOIN=0 (the
 #      move is about Claude Code's own settings, not joining).
+#   1c. An at-mention-ai MCP server holding its own copy of the key (a saved
+#      Authorization header, from older installers; it went stale whenever the
+#      key changed): moved in the background to `amai mcp-headers`, which
+#      reads ~/.config/amai/env each time it connects (`amai mcp-helper`).
+#      Only once ~/.config/amai/bin/amai has mcp-headers, never while 1b is
+#      moving the server, and not in scripted runs. Silent; the result goes
+#      to ~/.config/amai/.mcp-helper.log.
 #   2. Exits (silently, but for 1b's line) when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
 #      key, or in a scripted run (`claude -p`, the Agent SDK) unless
@@ -155,6 +162,16 @@ if [ "$scripted" = 0 ]; then
     esac
   fi
 fi
+# 1c. The MCP server's own copy of the key, moved to `amai mcp-headers` (the
+#     copy in bin/, which the new entry runs, so only once that copy has it).
+if [ "$scripted" = 0 ] && [ "${rename:-}" != safe ] &&
+   grep -q '^# amai-mcp-headers: ' "$config_dir/bin/amai" 2>/dev/null &&
+   grep -q '"at-mention-ai"[[:space:]]*:' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null &&
+   ! grep -qE '"(at-mention|atmention)"[[:space:]]*:' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null; then
+  if [ "$(bash "$config_dir/bin/amai" mcp-helper check 2>/dev/null | head -n 1)" = safe ]; then
+    (cd / && nohup bash "$config_dir/bin/amai" mcp-helper apply </dev/null >"$config_dir/.mcp-helper.log" 2>&1 &)
+  fi
+fi
 # Exits early, still saying what 1b has to say.
 finish_early() {
   [ -n "$rename_note" ] && printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$(json_escape "$rename_note")"
@@ -227,7 +244,7 @@ latest_plugin="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"plugin_update
 
 if [ -z "$handle" ]; then
   case "$join_status" in
-    401|404) context="@ai: $base refused this computer's key (HTTP $join_status), so this conversation didn't join. If the user asks for @ai, tell them the key in ~/.config/amai/env is wrong (rerunning the installer fixes it)." ;;
+    401|404) context="@ai: $base no longer accepts this computer's @ai key (HTTP $join_status), so this conversation didn't join, and the at-mention-ai tools will fail too. If the user asks for @ai, tell them in plain words that installing @ai again fixes it, and offer to do it now: follow $base/install.md (it signs this computer in again and saves the new key; they only approve in the browser). After it, they type /mcp and reconnect at-mention-ai (or restart Claude Code)." ;;
     000|5*) why="didn't answer in time"; [ "$join_status" = 000 ] || why="answered HTTP $join_status"
       context="@ai: $base $why, so this conversation may have joined anyway. If the user asks for @ai, or before you say @ai is down, call join { client: \"$client\"${session_id:+, session: \"$session_id\"}${previous:+, handle: \"$previous\"} }: it gives back this conversation's handle if the join went through, and joins it if not. Then start the wait script as the skill says." ;;
     *) context="@ai: joining this conversation failed (HTTP $join_status from $base). If the user asks for @ai, use the join tool." ;;
