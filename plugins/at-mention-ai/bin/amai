@@ -39,15 +39,155 @@
 # stay). `check` says none, skip, safe or ask; `apply` moves only the safe
 # case (nothing else names the old tools); `apply-asked` (the default) is for
 # after the person said yes. Needs Node.js. Takes effect in new sessions.
+#
+# amai mcp-headers prints the at-mention-ai MCP server's Authorization header
+# ({"Authorization":"Bearer …"}) from ~/.config/amai/env: Claude Code runs it
+# (headersHelper) each time it connects, so the server and every script read
+# the one saved key, and a new key (a reinstall) needs no other change. Only
+# for the server that key belongs to; no network. On a problem, one plain
+# line on stderr saying what to do, and exit 1.
+#
+# amai mcp-helper [check | apply] moves a user-scope at-mention-ai MCP server
+# that holds its own copy of the key (a saved Authorization header, from
+# older @ai installers) to `amai mcp-headers`. `check` says none, skip
+# or safe; `apply` moves only the safe case. Needs Node.js. New sessions.
 
 set -u
-# amai-plugin-version: 0.4.42 (the session-start hook never puts an older copy over a newer one)
+# amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
+# amai-plugin-version: 0.4.43 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,53p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
+
+# mcp-headers: the MCP server's headersHelper (see the top). Fast and offline:
+# it runs before every connection, and Claude Code gives it 10 seconds. Only
+# ~/.config/amai/env, never AMAI_* from the environment (a project's settings
+# can set those), and only for the server that file names.
+if [ "$op" = mcp-headers ]; then
+  f="$HOME/.config/amai/env"; url=""; key=""
+  if [ -r "$f" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
+      v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+      case "$k" in AMAI_URL) url="${v%/}" ;; AMAI_API_KEY) key="$v" ;; esac
+    done < "$f"
+  fi
+  fix="To fix it, install @ai again: tell Claude Code \"follow ${url:-<your @ai server>}/install.md\", then type /mcp and reconnect at-mention-ai."
+  if [ -z "$key" ] || [ -z "$url" ]; then
+    echo "@ai: this computer has no @ai key saved ($f). $fix" >&2; exit 1
+  fi
+  case "$key" in *[!A-Za-z0-9_.-]*) echo "@ai: the @ai key saved in $f is damaged. $fix" >&2; exit 1 ;; esac
+  # Claude Code says which server it's connecting to: the key goes only to its own.
+  to="${CLAUDE_CODE_MCP_SERVER_URL:-}"; to="${to%/}"
+  if [ -n "$to" ] && [ "$to" != "$url/api/mcp" ]; then
+    echo "@ai: the key saved in $f is for $url, not $to, so it wasn't sent. $fix" >&2; exit 1
+  fi
+  printf '{"Authorization":"Bearer %s"}\n' "$key"
+  exit 0
+fi
+
+# mcp-helper: a user-scope at-mention-ai MCP server with its own copy of the
+# key, moved to `amai mcp-headers` (see the top). Only the entry pointing at
+# the server in ~/.config/amai/env, whose only header is the key.
+if [ "$op" = mcp-helper ]; then
+  mode="${2:-check}"
+  case "$mode" in check|apply) ;; *) echo "amai: mcp-helper [check | apply]" >&2; exit 64 ;; esac
+  state="$HOME/.config/amai"
+  own_url=""
+  if [ -r "$state/env" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
+      v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+      [ "$k" = AMAI_URL ] && own_url="${v%/}"
+    done < "$state/env"
+  fi
+  [ -n "$own_url" ] || { echo "skip no @ai server in $state/env"; exit 0; }
+  me="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)/$(basename "$0")"
+  [ "$me" = "$(cd "$state/bin" 2>/dev/null && pwd -P)/amai" ] || { echo "skip run it as $state/bin/amai (the copy the MCP server will run)"; exit 0; }
+  node=""
+  for n in "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" $(ls -d "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/opt/node*/bin/node 2>/dev/null | sort -rV 2>/dev/null); do
+    [ -n "$n" ] && [ -x "$n" ] && "$n" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' 2>/dev/null && { node="$n"; break; }
+  done
+  [ -n "$node" ] || { echo "skip Node.js isn't installed"; exit 0; }
+  claude_bin="$(command -v claude 2>/dev/null)"
+  [ -n "$claude_bin" ] || [ "$mode" = check ] || { echo "amai: Claude Code (claude) isn't on PATH." >&2; exit 1; }
+  IFS= read -r -d '' js <<'JS' || true
+const fs = require("fs"), path = require("path"), os = require("os"), cp = require("child_process");
+const [mode, ownUrl, claudeBin, state, amaiPath] = process.argv.slice(1);
+const NAME = "at-mention-ai";
+const claudeJson = path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), ".claude.json");
+const url = `${ownUrl}/api/mcp`;
+const norm = (u) => String(u || "").replace(/\/+$/, "");
+const readJson = (f) => { let t; try { t = fs.readFileSync(f, "utf8"); } catch { return null; } try { return JSON.parse(t); } catch { return undefined; } };
+// Run through a shell by Claude Code, from ~/.claude: an absolute path, single-quoted.
+const helper = `bash '${amaiPath}' mcp-headers`;
+
+// The helper gives a header, for this server (never printed).
+function helperWorks() {
+  try {
+    const out = cp.execFileSync("bash", [amaiPath, "mcp-headers"], { env: { ...process.env, CLAUDE_CODE_MCP_SERVER_URL: url }, timeout: 5000, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" });
+    const h = JSON.parse(out);
+    return typeof h.Authorization === "string" && /^Bearer \S+$/.test(h.Authorization);
+  } catch { return false; }
+}
+
+function facts() {
+  const cj = readJson(claudeJson);
+  if (cj === undefined) return { status: "skip", why: `${claudeJson} isn't JSON` };
+  const e = cj && cj.mcpServers && cj.mcpServers[NAME];
+  if (!e || e.type !== "http" || norm(e.url) !== norm(url) || e.headersHelper) return { status: "none" };
+  const names = Object.keys(e.headers || {});
+  if (!names.length) return { status: "none" };
+  if (names.length !== 1 || names[0].toLowerCase() !== "authorization" || !/^Bearer \S+$/.test(String(e.headers[names[0]]))) return { status: "skip", why: "its headers aren't only the @ai key" };
+  if (amaiPath.includes("'")) return { status: "skip", why: "the path to amai has a quote in it" };
+  if (!helperWorks()) return { status: "skip", why: "amai mcp-headers gives no key here" };
+  const next = { ...e, headersHelper: helper };
+  delete next.headers;
+  return { status: "safe", entry: e, next };
+}
+
+function claude(args) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amai-mcp-"));
+  try { return cp.execFileSync(claudeBin, args, { cwd: dir, timeout: 30000, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }); }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+const f = facts();
+if (mode === "check") { console.log(f.why ? `${f.status} ${f.why}` : f.status); process.exit(0); }
+if (f.status === "none") { console.log("amai: nothing to move."); process.exit(0); }
+if (f.status === "skip") { console.log(`amai: left as is: ${f.why}.`); process.exit(0); }
+
+const lock = path.join(state, ".mcp-helper.lock");
+try { const st = fs.statSync(lock); if (Date.now() - st.mtimeMs > 5 * 60 * 1000) fs.rmSync(lock, { recursive: true, force: true }); } catch {}
+try { fs.mkdirSync(lock); } catch { console.log("amai: another mcp-helper is running."); process.exit(0); }
+let removed = false;
+try {
+  // Neither command line holds the key: the new entry names the helper instead.
+  claude(["mcp", "remove", NAME, "--scope", "user"]);
+  removed = true;
+  claude(["mcp", "add-json", "--scope", "user", NAME, JSON.stringify(f.next)]);
+  const after = readJson(claudeJson);
+  const now = after && after.mcpServers && after.mcpServers[NAME];
+  if (!now || now.headersHelper !== helper || now.headers) throw new Error("Claude Code didn't save it as asked");
+  console.log(`amai: the ${NAME} MCP server now reads its key from ${state}/env (amai mcp-headers), so a new key needs no other change. New sessions use it.`);
+} catch (e) {
+  const why = e.code === "ETIMEDOUT" ? "claude mcp timed out" : String(e.message || e).split("\n")[0];
+  const cj = readJson(claudeJson);
+  if (removed && !(cj && cj.mcpServers && cj.mcpServers[NAME])) {
+    // Put the old entry back as it was (its key on this one command line, as the installer's own does).
+    try { claude(["mcp", "add-json", "--scope", "user", NAME, JSON.stringify(f.entry)]); } catch {}
+  }
+  console.log(`amai: the move stopped (${why}); the server is as it was.`);
+  process.exit(1);
+} finally {
+  fs.rmSync(lock, { recursive: true, force: true });
+}
+JS
+  exec "$node" -e "$js" "$mode" "$own_url" "${claude_bin:-claude}" "$state" "$me"
+fi
 
 # rename-mcp: Claude Code's @ai MCP server under an old name, moved to
 # at-mention-ai (see the top). Only ~/.config/amai/env says which server is
