@@ -34,8 +34,8 @@
 #      ~/.config/amai/conversations/<session_id>, whatever `source` says:
 #      resume, compact, or an app restoring the session) rejoins with that
 #      handle, so a restart doesn't leave a duplicate; any other start joins
-#      afresh with client, title ("<repo> on <branch>"), cwd, branch and the
-#      session id. A handle, no name, no agent: only the person's own
+#      afresh with client, cwd, branch and the session id (no title: a chat
+#      is shown by its handle and app, ADR 0147). A handle, no name, no agent: only the person's own
 #      conversations can reach it. A join that times out or meets a server
 #      error is tried once more (4 s, then 6 s): the server may have finished
 #      the first one, and the same session id or handle gets the same
@@ -199,11 +199,8 @@ previous=""
 if [ -n "$previous" ]; then
   body="{\"client\":\"$client\",\"handle\":\"$previous\""
 else
-  top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"
   branch="$(git -C "$cwd" branch --show-current 2>/dev/null)"
-  repo="$(basename "${top:-$cwd}")"
-  title="$repo${branch:+ on $branch}"
-  body="{\"client\":\"$client\",\"title\":\"$(json_escape "$title")\",\"cwd\":\"$(json_escape "$cwd")\""
+  body="{\"client\":\"$client\",\"cwd\":\"$(json_escape "$cwd")\""
   [ -n "$branch" ] && body="$body,\"branch\":\"$(json_escape "$branch")\""
   [ -n "$session_id" ] && body="$body,\"session\":\"$session_id\""
 fi
