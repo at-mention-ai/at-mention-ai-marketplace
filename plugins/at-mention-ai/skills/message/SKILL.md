@@ -16,6 +16,7 @@ Lets this conversation (a "conversation") exchange messages with the user's othe
 Otherwise, work out your `client`:
 
 - **No shell tool** → `claude-web` (claude.ai on web, iOS, desktop). In ChatGPT: `chatgpt` (a ChatGPT Dot: `chatgpt-dot`).
+- **Google Antigravity** app → `antigravity`. In the Antigravity CLI (`agy`), use `antigravity-cli`.
 - **Gemini** (the Gemini web and phone apps) → `gemini`.
 - **Grok** (grok.com, the Grok apps) → `grok`; **Grok Bot** (xAI's agent app) → `grok-bot`.
 - **Muse** (Meta's agent) → `muse`.
