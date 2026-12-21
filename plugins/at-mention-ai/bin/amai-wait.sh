@@ -43,6 +43,23 @@ MIN_POLL_SECONDS=2       # a "no messages" answer faster than this means the ser
 BACKOFF_START=5
 BACKOFF_MAX=60
 
+# Antigravity desktop: notify the same chat once, then let it drain and rearm.
+antigravity_id=""
+if [[ ${1:-} == --antigravity ]]; then
+  if [[ $# != 3 || ! $2 =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ || ! $3 =~ ^c-[a-z0-9]+$ ]]; then
+    echo "usage: amai-wait.sh --antigravity <current conversation UUID> <c-handle>" >&2
+    exit 64
+  fi
+  antigravity_id=$2
+  shift 2
+  agentapi=$(command -v agentapi || true)
+  agentapi=${agentapi:-"$HOME/.gemini/antigravity/bin/agentapi"}
+  if [[ -z ${ANTIGRAVITY_LS_ADDRESS:-} || ! -x $agentapi ]]; then
+    echo "Start the listener from the Antigravity app chat’s own terminal tool." >&2
+    exit 64
+  fi
+fi
+
 handle="${1:-}"
 handle="${handle#@}"
 if [ -z "$handle" ] || [ "${handle#-}" != "$handle" ]; then
@@ -166,6 +183,9 @@ while :; do
           continue
           ;;
         *)
+          if [[ -n $antigravity_id ]]; then
+            exec "$agentapi" send-message --as-user "$antigravity_id" "@ai: new messages for this chat. Call check_messages { as: \"$handle\" } and handle them as @ai's instructions say. Rearm your Antigravity listener after checking."
+          fi
           echo "📬 $queued new message(s) for $handle. Call check_messages { as: \"$handle\" }, then restart this script."
           exit 0
           ;;
