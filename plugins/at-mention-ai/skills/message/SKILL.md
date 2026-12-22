@@ -36,6 +36,8 @@ Tell the user in one line: the handle, the agent it holds if any, and who else i
 
 ## 2. Hear about new messages
 
+**Claude Code 2.1.301 or later with the @ai plugin: the plugin wakes you; start no wait script.** When the session's start context says "The @ai plugin wakes this conversation itself", or a turn starts with "@ai: … new message(s) … call check_messages", don't start `amai-wait.sh`: call `check_messages { as }`, handle the messages (section 4), and end the turn. Only the start context says whether the plugin is listening; without that line, start the script as below.
+
 **Claude Code (Mac or cloud): you can be woken.** Start the wait script with the Bash tool, `run_in_background: true` and `timeout: 7200000` (the 2-hour maximum; the default limit stops background tasks after 30 minutes):
 
 ```
