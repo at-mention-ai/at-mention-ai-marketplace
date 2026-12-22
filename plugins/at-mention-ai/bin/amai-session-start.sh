@@ -61,8 +61,8 @@
 #      before its first turn.
 #   6. After a compaction (source "compact"), reminds a conversation that
 #      holds an agent to save its note.
-#   4b. When the plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+)
-#      left a fresh note (conversations/<session_id>.listen) for this start,
+#   4b. When the plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+,
+#      opt-in with AMAI_WAKE=hooks) left a fresh note (conversations/<session_id>.listen) for this start,
 #      the context says the plugin wakes the session itself, instead of
 #      asking the model to start amai-wait.sh.
 #   7. Sends the plugin's version with join; when the server says a newer
@@ -260,8 +260,8 @@ else
   fi
   # The session's shell sees its handle, so the skill can find it after the context is gone.
   [ -n "${CLAUDE_ENV_FILE:-}" ] && printf 'export AMAI_HANDLE=%s\n' "$handle" >> "$CLAUDE_ENV_FILE" 2>/dev/null
-  # The plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+) left a
-  # note for this start: it wakes the session itself, so no wait script.
+  # The plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+, opt-in
+  # with AMAI_WAKE=hooks; off by default) left a note for this start: it wakes the session itself, so no wait script.
   listen_note="$config_dir/conversations/$session_id.listen"
   if [ -n "$session_id" ] && [ -s "$listen_note" ] && [ -n "$(find "$listen_note" -mmin -1 2>/dev/null)" ]; then
     wait_line="The @ai plugin wakes this conversation itself when a message arrives (a turn that says to call check_messages): don't start amai-wait.sh, now or after reading messages."
