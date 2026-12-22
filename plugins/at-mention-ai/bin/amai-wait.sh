@@ -32,12 +32,21 @@
 #   5  HTTP 403: a network proxy (a cloud allowlist) blocks the host; allow it, restart
 #   6  the agent this script waits on was taken by another chat (or this one took
 #      on another agent): restart it with the conversation's c-xxxx handle
+#   7  the Claude Code session that started it has ended (crashed or killed):
+#      nobody is listening, so the chat must stop showing as Awake
 #   64 bad usage
+#
+# Parent watch: started under Claude Code (a `claude` process among its
+# ancestors), the script stops with exit 7 within a few seconds of that process
+# ending, so a crashed or killed chat stops showing as Awake. A /exit already
+# stopped it; a crash used to leave it polling for up to 12 h. With no claude
+# ancestor (Antigravity's daemon, the Codex helper, a terminal) nothing changes.
+# AMAI_WAIT_WATCH_PARENT=0 turns the watch off.
 #
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.59 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.60 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -148,11 +157,79 @@ server_message() {
   printf '%s' "$1" | tr -d '\n' | sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
 }
 
+# Parent watch (exit 7). Walk up from our parent to the first process named
+# claude (`ps -o comm=` is the binary's name on macOS and Linux; Linux cuts it at
+# 15 characters, which "claude" fits). Stop at PID 1 or after 30 steps.
+find_claude_pid() {
+  local pid=$PPID comm args i=0
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ $i -lt 30 ]; do
+    comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
+    comm="${comm##*/}"
+    args="$(ps -o args= -p "$pid" 2>/dev/null)"
+    args="${args%% *}"
+    args="${args##*/}"
+    if [ "$comm" = claude ] || [ "$args" = claude ]; then echo "$pid"; return 0; fi
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Kill a process and everything under it (the poll's subshell and its curl), so
+# the held request ends now rather than when the server answers.
+children() {
+  if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null
+  else ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'
+  fi
+}
+kill_tree() {
+  local child
+  for child in $(children "$1"); do kill_tree "$child"; done
+  kill -TERM "$1" 2>/dev/null
+}
+
+claude_pid=""
+if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
+  claude_pid="$(find_claude_pid)" || claude_pid=""
+fi
+
+parent_gone() {
+  echo "amai-wait: the Claude Code session that started this script (pid $claude_pid) has ended, so it stopped waiting for $handle. A resumed session starts its own wait."
+  exit 7
+}
+
+if [ -n "$claude_pid" ]; then
+  main_pid=$$
+  # The watchdog signals with USR1 (after ending the poll, since bash runs a trap
+  # only once the command in front finishes); TERM keeps its default, so stopping
+  # the task still ends it at once.
+  # No EXIT trap: bash 3.2 then defers TERM too. The watchdog ends by itself
+  # within 3 s of this script ending.
+  trap parent_gone USR1
+  # One `kill -0` every 3 s: no CPU to speak of. Its output goes nowhere, so it
+  # never holds the background task's (or a caller's $(…)) output open.
+  (
+    self="$(exec sh -c 'echo $PPID')"   # this subshell's pid (bash 3.2 has no BASHPID)
+    while kill -0 "$main_pid" 2>/dev/null; do
+      if ! kill -0 "$claude_pid" 2>/dev/null; then
+        for child in $(children "$main_pid"); do
+          [ "$child" = "$self" ] && continue
+          kill_tree "$child"
+        done
+        kill -USR1 "$main_pid" 2>/dev/null
+        exit 0
+      fi
+      sleep 3
+    done
+  ) </dev/null >/dev/null 2>&1 &
+fi
+
 backoff=$BACKOFF_START
 last_error=""
 SECONDS=0
 
 while :; do
+  if [ -n "$claude_pid" ] && ! kill -0 "$claude_pid" 2>/dev/null; then parent_gone; fi
   if [ "$SECONDS" -ge "$max_seconds" ]; then
     echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) for the next check."
     exit 0
