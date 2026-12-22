@@ -42,7 +42,8 @@
 #      conversation back, never a second one.
 #   4. Exports AMAI_HANDLE to the session's shell (CLAUDE_ENV_FILE), and prints
 #      additionalContext telling the model its handle, to start the wait
-#      script, and to name it with set_name rather than join again;
+#      script, and not to join again: to work as an agent ("join as builder"),
+#      it calls take_on_agent { as, name } (a chat never has a name, ADR 0160);
 #      on failure, one line saying why: the key was refused, or the server
 #      didn't answer in time (so it may have joined: the model can ask). The server's extensions
 #      may add to it (`start_context` in the join answer);
@@ -255,9 +256,9 @@ else
   fi
   # The session's shell sees its handle, so the skill can find it after the context is gone.
   [ -n "${CLAUDE_ENV_FILE:-}" ] && printf 'export AMAI_HANDLE=%s\n' "$handle" >> "$CLAUDE_ENV_FILE" 2>/dev/null
-  context="@ai: this conversation joined as $handle${previous:+ (rejoined)}. Only the user's own conversations can reach it. On your first turn, start \`bash ~/.config/amai/bin/amai-wait.sh $handle\` with the Bash tool in the background (run_in_background: true, timeout: 7200000), and use the at-mention-ai skill when it exits. Pass \"$handle\" as \`as\` on every at-mention-ai call. Don't call join again (it already has its handle); to take a name (\"join as builder\"), call set_name { as: \"$handle\", name }. Queued: ${queued:-0}."
+  context="@ai: this conversation joined as $handle${previous:+ (rejoined)}. Only the user's own conversations can reach it. On your first turn, start \`bash ~/.config/amai/bin/amai-wait.sh $handle\` with the Bash tool in the background (run_in_background: true, timeout: 7200000), and use the at-mention-ai skill when it exits. Pass \"$handle\" as \`as\` on every at-mention-ai call. Don't call join again (it already has its handle); to work as an agent (\"join as builder\"), call take_on_agent { as: \"$handle\", name }. Queued: ${queued:-0}."
   # After a compaction, a conversation that holds an agent saves what the summary may have dropped.
-  # (A name isn't always an agent: a default name isn't, so ask `me`.)
+  # (Only an agent has a name; ask `me` which one this chat holds, if any.)
   held=""
   if [ "$(field source)" = "compact" ]; then
     held="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
