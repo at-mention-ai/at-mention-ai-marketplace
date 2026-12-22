@@ -18,6 +18,7 @@ session_id="$(printf '%s' "$input" | tr -d '\n' | sed -n 's/.*"session_id"[[:spa
 [ -n "$session_id" ] || exit 0
 config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
 handle_file="$config_dir/conversations/$session_id"
+rm -f "$handle_file.listen" 2>/dev/null   # the hooks module's note (hooks/wake.ts)
 [ -r "$handle_file" ] || exit 0
 handle="$(head -n 1 "$handle_file" | tr -cd 'a-z0-9-')"
 [ -n "$handle" ] || exit 0

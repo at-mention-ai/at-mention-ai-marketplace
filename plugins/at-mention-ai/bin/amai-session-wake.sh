@@ -18,6 +18,9 @@
 #      when one arrives, so the session reads it. It steps aside (exit 0,
 #      silent) once the session runs its own wait script, on any error, and
 #      before the hook's timeout (7200 s in hooks.json).
+#   With the plugin's hooks module listening (a fresh
+#   conversations/<session_id>.listen note, Claude Code 2.1.301+), step 2 leaves
+#   out the wait script and step 3 is skipped: the module wakes the session.
 # Never fails the session: every path but a wake exits 0.
 
 set -u
@@ -53,10 +56,21 @@ case "$handle" in *[!a-z0-9-]*) exit 0 ;; esac
 wait_cmd="bash ~/.config/amai/bin/amai-wait.sh $handle"
 bg="in the background with the Bash tool (run_in_background: true, timeout: 7200000)"
 
+# The plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+) wakes this
+# session itself: no wait script to start, nothing to wait for here.
+listen_note="$config_dir/conversations/$session_id.listen"
+listening=0
+[ -s "$listen_note" ] && [ -n "$(find "$listen_note" -mmin -1 2>/dev/null)" ] && listening=1
+
 if [ "$first" = "first" ] && [ -n "$first_text" ]; then
-  echo "@ai: start now, without waiting for the user: \`$wait_cmd\` $bg, and $first_text Then stop; say only what the start context asks you to tell the user, if anything." >&2
+  if [ "$listening" = 1 ]; then
+    echo "@ai: start now, without waiting for the user: $first_text Then stop; say only what the start context asks you to tell the user, if anything." >&2
+  else
+    echo "@ai: start now, without waiting for the user: \`$wait_cmd\` $bg, and $first_text Then stop; say only what the start context asks you to tell the user, if anything." >&2
+  fi
   exit 2
 fi
+[ "$listening" = 1 ] && exit 0
 
 # The session's own wait script runs: it wakes the session itself.
 own_wait() { pgrep -f "\.config/amai/bin/amai-wait\.sh $handle\$" >/dev/null 2>&1; }

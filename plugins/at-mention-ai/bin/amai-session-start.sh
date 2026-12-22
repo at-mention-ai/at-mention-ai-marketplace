@@ -61,6 +61,10 @@
 #      before its first turn.
 #   6. After a compaction (source "compact"), reminds a conversation that
 #      holds an agent to save its note.
+#   4b. When the plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+)
+#      left a fresh note (conversations/<session_id>.listen) for this start,
+#      the context says the plugin wakes the session itself, instead of
+#      asking the model to start amai-wait.sh.
 #   7. Sends the plugin's version with join; when the server says a newer
 #      plugin is out (`plugin_update`), the context asks the model to offer
 #      the update.
@@ -256,7 +260,15 @@ else
   fi
   # The session's shell sees its handle, so the skill can find it after the context is gone.
   [ -n "${CLAUDE_ENV_FILE:-}" ] && printf 'export AMAI_HANDLE=%s\n' "$handle" >> "$CLAUDE_ENV_FILE" 2>/dev/null
-  context="@ai: this conversation joined as $handle${previous:+ (rejoined)}. Only the user's own conversations can reach it. On your first turn, start \`bash ~/.config/amai/bin/amai-wait.sh $handle\` with the Bash tool in the background (run_in_background: true, timeout: 7200000), and use the at-mention-ai skill when it exits. Pass \"$handle\" as \`as\` on every at-mention-ai call. Don't call join again (it already has its handle); to work as an agent (\"join as builder\"), call take_on_agent { as: \"$handle\", name }. Queued: ${queued:-0}."
+  # The plugin's hooks module (hooks/wake.ts, Claude Code 2.1.301+) left a
+  # note for this start: it wakes the session itself, so no wait script.
+  listen_note="$config_dir/conversations/$session_id.listen"
+  if [ -n "$session_id" ] && [ -s "$listen_note" ] && [ -n "$(find "$listen_note" -mmin -1 2>/dev/null)" ]; then
+    wait_line="The @ai plugin wakes this conversation itself when a message arrives (a turn that says to call check_messages): don't start amai-wait.sh, now or after reading messages."
+  else
+    wait_line="On your first turn, start \`bash ~/.config/amai/bin/amai-wait.sh $handle\` with the Bash tool in the background (run_in_background: true, timeout: 7200000), and use the at-mention-ai skill when it exits."
+  fi
+  context="@ai: this conversation joined as $handle${previous:+ (rejoined)}. Only the user's own conversations can reach it. $wait_line Pass \"$handle\" as \`as\` on every at-mention-ai call. Don't call join again (it already has its handle); to work as an agent (\"join as builder\"), call take_on_agent { as: \"$handle\", name }. Queued: ${queued:-0}."
   # After a compaction, a conversation that holds an agent saves what the summary may have dropped.
   # (Only an agent has a name; ask `me` which one this chat holds, if any.)
   held=""
