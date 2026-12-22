@@ -2,7 +2,7 @@
 # amai-session-end.sh: the @ai plugin's SessionEnd hook.
 #
 # Leaves @ai for the conversation that is ending (`leave { as }`), so
-# it stops being listed as live and its name is freed; messages are kept.
+# it stops being listed as live and lets go of the agent it holds; messages are kept.
 # The handle file (~/.config/amai/conversations/<session_id>) stays, so a
 # resumed conversation rejoins with the same handle.
 #

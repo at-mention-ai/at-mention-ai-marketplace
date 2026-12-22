@@ -23,14 +23,14 @@
 #   3  the conversation has left (409): join again
 #   4  another client error this script can't fix by retrying
 #   5  HTTP 403: a network proxy (a cloud allowlist) blocks the host; allow it, restart
-#   6  the name this script waits on was let go (the conversation took on another
-#      agent, or was renamed): restart it with the conversation's c-xxxx handle
+#   6  the agent this script waits on was taken by another chat (or this one took
+#      on another agent): restart it with the conversation's c-xxxx handle
 #   64 bad usage
 #
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.51 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.52 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -180,7 +180,7 @@ while :; do
     401|404)
       case "$body" in
         *'"reason":"released"'*)
-          echo "amai-wait: @$handle is an agent no conversation holds now: this conversation let go of it when it took on another agent or was renamed. Restart this script with the conversation's c-xxxx handle (from join or me), not $handle."
+          echo "amai-wait: the agent @$handle was taken by another chat (or this conversation took on another agent), so this script no longer waits for this conversation. Restart this script with the conversation's c-xxxx handle (from join or me), not $handle."
           exit 6
           ;;
       esac
