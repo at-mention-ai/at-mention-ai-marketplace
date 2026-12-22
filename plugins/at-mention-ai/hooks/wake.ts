@@ -132,7 +132,7 @@ const listen = async ($: EngineInterface, id: string, gen: number): Promise<void
     }
     const { base, key } = await readConfig($, dir);
     const wait = notified > 0 ? 0 : pollSeconds;
-    let status = 0;
+    let status: number;
     let body = "";
     let serverMax = "";
     const started = await $.clock.now();
@@ -157,7 +157,7 @@ const listen = async ($: EngineInterface, id: string, gen: number): Promise<void
 
     if (status === 200) {
       backoff = BACKOFF_START_MS;
-      let queued = NaN;
+      let queued: number;
       try {
         const parsed = JSON.parse(body) as { queued?: unknown; unread?: unknown };
         queued = Number(parsed.queued ?? parsed.unread);
