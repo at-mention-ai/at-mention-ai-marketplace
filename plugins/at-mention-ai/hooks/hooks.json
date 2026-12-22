@@ -1,5 +1,5 @@
 {
-  "description": "@ai solo mode: join at the start of every conversation (not scripted runs; AMAI_AUTOJOIN=0 turns it off), wake it for messages (and for what the server asks it to start) before its first turn, on Claude Code 2.1.301+ wake it whenever a message arrives with no wait script (the hooks module wake.ts), open protected messages on a paired computer, remind a conversation that holds an agent to save its note, leave at the end.",
+  "description": "@ai solo mode: join at the start of every conversation (not scripted runs; AMAI_AUTOJOIN=0 turns it off), wake it for messages (and for what the server asks it to start) before its first turn, or, opt-in with AMAI_WAKE=hooks on Claude Code 2.1.301+, wake it whenever a message arrives with no wait script by submitting a short visible prompt (the hooks module wake.ts), open protected messages on a paired computer, remind a conversation that holds an agent to save its note, leave at the end.",
   "modules": ["./wake.ts"],
   "hooks": {
     "SessionStart": [

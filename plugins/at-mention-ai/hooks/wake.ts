@@ -1,12 +1,20 @@
 /**
- * The @ai plugin's hooks module (DS-1909): wakes an open Claude Code session
- * when an @ai message arrives, with no flag and no background wait script.
+ * The @ai plugin's hooks module (DS-1909): an opt-in way to wake an open
+ * Claude Code session when an @ai message arrives, with no background wait
+ * script.
+ *
+ * Off by default: the session starts amai-wait.sh, which wakes it quietly
+ * when its background task exits. This module only listens with
+ * AMAI_WAKE=hooks (the environment, then ~/.config/amai/env, never executed);
+ * it then wakes the session by submitting a short prompt, which shows in the
+ * chat as a prompt from the plugin each time a message arrives. Unset, or
+ * AMAI_WAKE=script, it writes no note and does nothing.
  *
  * Claude Code 2.1.301 and later load it; older ones run only the command hooks
  * beside it in hooks.json, and the session starts amai-wait.sh as before.
  *
  * How it works:
- *   1. At the classic SessionStart, before the plugin's own command hooks run
+ *   1. With AMAI_WAKE=hooks, at the classic SessionStart, before the plugin's own command hooks run
  *      (modules sit above them in that chain), it leaves a note
  *      (~/.config/amai/conversations/<session_id>.listen) so
  *      amai-session-start.sh tells the model not to start amai-wait.sh and
@@ -62,26 +70,40 @@ const readText = async ($: EngineInterface, path: string): Promise<string | unde
   }
 };
 
-/** AMAI_URL and AMAI_API_KEY: the environment first, then the env file (never executed). */
-const readConfig = async ($: EngineInterface, dir: string): Promise<Config> => {
+/** The env file's NAME=value lines (never executed). */
+const readEnvFile = async ($: EngineInterface, dir: string): Promise<Map<string, string>> => {
   const envFile = (await $.env.get("AMAI_ENV_FILE")) ?? `${dir}/env`;
-  let fileUrl = "";
-  let fileKey = "";
+  const values = new Map<string, string>();
   for (const raw of ((await readText($, envFile)) ?? "").split("\n")) {
     const line = raw.replace(/\r$/, "").replace(/^export /, "");
     const at = line.indexOf("=");
     if (at < 0) continue;
-    const name = line.slice(0, at);
     const value = line.slice(at + 1).replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
-    if (name === "AMAI_URL") fileUrl = value;
-    if (name === "AMAI_API_KEY") fileKey = value;
+    values.set(line.slice(0, at), value);
   }
+  return values;
+};
+
+/** AMAI_URL and AMAI_API_KEY: the environment first, then the env file. */
+const readConfig = async ($: EngineInterface, dir: string): Promise<Config> => {
+  const file = await readEnvFile($, dir);
+  const fileUrl = file.get("AMAI_URL") ?? "";
+  const fileKey = file.get("AMAI_API_KEY") ?? "";
   const url = (await $.env.get("AMAI_URL")) || fileUrl;
   // The saved key belongs to the saved server: never send it to another one.
   const key =
     (await $.env.get("AMAI_API_KEY")) ||
     (url.replace(/\/$/, "") === fileUrl.replace(/\/$/, "") ? fileKey : "");
   return { base: (url || DEFAULT_URL).replace(/\/$/, ""), key };
+};
+
+/**
+ * AMAI_WAKE=hooks turns this module on (the environment first, then the env
+ * file). Anything else, or unset, leaves waking to amai-wait.sh, the default.
+ */
+const wakeByHooks = async ($: EngineInterface, dir: string): Promise<boolean> => {
+  const value = (await $.env.get("AMAI_WAKE")) || (await readEnvFile($, dir)).get("AMAI_WAKE") || "";
+  return value.trim().toLowerCase() === "hooks";
 };
 
 const readHandle = async ($: EngineInterface, dir: string, id: string): Promise<string> => {
@@ -230,8 +252,8 @@ export const register: Register = (on) => {
   // Above the plugin's command hooks: the note is there before they read it.
   on("classic.SessionStart", async ($, e, next) => {
     const id = String(e.session_id ?? "");
-    if (/^[A-Za-z0-9_-]+$/.test(id) && (await isInteractive($))) {
-      const dir = await configDir($);
+    const dir = await configDir($);
+    if (/^[A-Za-z0-9_-]+$/.test(id) && (await isInteractive($)) && (await wakeByHooks($, dir))) {
       try {
         await $.fs.write(`${dir}/conversations/${id}.listen`, `${await $.clock.now()}\n`);
         sessionId = id;
