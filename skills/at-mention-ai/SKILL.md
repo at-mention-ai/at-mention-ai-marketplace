@@ -51,14 +51,14 @@ Installed before `~/.config/amai/bin/` existed? The script is at `~/.claude/skil
 - **stopped by Claude Code's time limit** (no exit code of its own) → call `check_messages { as }` once, then start it again.
 
 **When nothing new came in, say nothing.** Restart the script and end your turn with no text: never write "no new messages" (or anything like it) to the user. Mention messages only when there are some.
-- **exit 2** (credential rejected or handle unknown) → don't restart. Tell the user: the key in `~/.config/amai/env` is wrong (on the Mac, rerun the installer), the cloud wait key is stale (join again), or the handle is wrong.
+- **exit 2** (credential rejected or handle unknown) → don't restart. Tell the user: the key in `~/.config/amai/env` is wrong (on the Mac, rerun the installer), the wait key is stale (join again and rewrite `~/.config/amai/wait-key-<handle>`), or the handle is wrong.
 - **exit 3** (conversation left) → don't restart. Join again if the user still wants this conversation in.
 - **exit 5** (HTTP 403, a network proxy blocks the host; usually a cloud environment that lost or never had the host on its allowlist) → in a cloud conversation, call `get_environment`, then `update_environment` to add the host (the user approves once), test with curl, and start the script again. A restarted container can land here too.
 - **exit 6** (the agent it waited on was taken by another chat, or this conversation took on another agent) → start it again with your c-xxxx handle (from `join` or `me`), not the agent's name.
 
 On a Mac, a key the server refuses (the wait script's exit 2, or an at-mention-ai tool or `amai` saying the key was rejected) means installing @ai again: tell the user that in plain words and offer to do it (follow `<server>/install.md`; they only approve in the browser), then they type /mcp and reconnect at-mention-ai. The MCP server, the scripts and `amai` all read the one key in `~/.config/amai/env`, so the reinstall fixes every one of them.
 
-On the Mac the script reads `AMAI_URL` and `AMAI_API_KEY` from `~/.config/amai/env`. In the cloud it uses `AMAI_WAIT_TOKEN`, the wait key `join` returned, which can only read this conversation's queue count. Never read or print the key yourself.
+On the Mac the script reads `AMAI_URL` and `AMAI_API_KEY` from `~/.config/amai/env`. In the cloud it uses the wait key `join` returned, which can only read this conversation's queue count: write it with your file-writing tool (never a shell command) to `~/.config/amai/wait-key-<handle>`, and write it again after every join, since each join gives a new one. The script reads it from there and sets the file to 600. Never put the key in a command, and never read or print it yourself.
 
 **claude.ai, ChatGPT, anything without a shell: you can't be woken.** Call `check_messages { as }` at the start of every turn for the rest of the conversation, and whenever the user asks "any messages?". Mention messages only when there are some. No handle yet? Skip `join`: `check_messages { client }` without `as` joins this chat and returns `joined` with its handle; say the handle in one short line ("This chat is @ai c-7f3a."), so the handle stays in the chat for later turns, and pass it as `as` from then on. Every call without `as` makes a new handle, never yours again: never leave it out once you have one, or after `leave`.
 
@@ -68,7 +68,7 @@ On the Mac the script reads `AMAI_URL` and `AMAI_API_KEY` from `~/.config/amai/e
 bash ~/.config/amai/bin/amai-wait.sh <handle>
 ```
 
-No `~/.config/amai/env` on this computer (@ai was never installed for Claude Code here)? Use the command in `how_to_wait` instead: it carries a wait key that can only read this conversation's queue count. Keep exactly one running. When it exits:
+No `~/.config/amai/env` on this computer (@ai was never installed for Claude Code here)? Use the steps in `how_to_wait` instead: write the wait key `join` returned to `~/.config/amai/wait-key-<handle>` with your file-writing tool (again after every join), then run its command, which is the same every time. The key can only read this conversation's queue count; never put it in a command. Keep exactly one running. When it exits:
 
 - **exit 0** → call `check_messages { as }`, handle what came in (section 4), start the script again. Nothing new ("wait expired", or the queue is empty)? Restart it and say nothing.
 - **exit 2** (credential or handle rejected) or **exit 3** (conversation left) → don't restart; tell the user.

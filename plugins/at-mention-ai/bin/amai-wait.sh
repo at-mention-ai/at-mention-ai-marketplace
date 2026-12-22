@@ -13,9 +13,16 @@
 # and starts this script again. Silent while waiting.
 #
 # Config: environment first, then ~/.config/amai/env (AMAI_URL,
-# AMAI_API_KEY), then defaults. AMAI_WAIT_TOKEN (a cloud conversation's wait key
-# from join) is used instead of an API key when set: it can only read that
-# conversation's queue count. With neither, no Authorization header is sent.
+# AMAI_API_KEY), then defaults. A conversation with no API key (a cloud session,
+# or a chat on a computer @ai was never installed on) uses the wait key join gave
+# it instead, which can only read that conversation's queue count. The chat writes
+# it with its own file tool to ~/.config/amai/wait-key-<handle>, so the key never
+# shows on a command line, in `ps` or in shell history; this script sets that file
+# to 600 and never prints it. A Waker's key for the same chat
+# (~/.config/amai/waker-key-<handle>, from amai-waker.sh) replaces the join key on
+# the server, so the newer of the two files wins. AMAI_WAIT_TOKEN in the
+# environment (the older served command) still works and wins over both files.
+# With no key at all, no Authorization header is sent.
 #
 # Exit codes:
 #   0  a message arrived, or the max lifetime passed (the message says which)
@@ -30,7 +37,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.53 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.55 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -84,6 +91,22 @@ if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMA
 
 base="${AMAI_URL:-$DEFAULT_URL}"
 base="${base%/}"
+
+# No key in the environment or env file: the wait key from a file the chat wrote
+# (never from argv). Each join and each Waker key trade replaces the conversation's
+# one wait key on the server, so the file written last holds the live one.
+if [ -z "${AMAI_WAIT_TOKEN:-}" ] && [ -z "${AMAI_API_KEY:-}" ]; then
+  key_dir="${AMAI_KEY_DIR:-$HOME/.config/amai}"
+  key_file=""
+  for f in "$key_dir/wait-key-$handle" "$key_dir/waker-key-$handle"; do
+    [ -s "$f" ] || continue
+    if [ -z "$key_file" ] || [ "$f" -nt "$key_file" ]; then key_file="$f"; fi
+  done
+  if [ -n "$key_file" ]; then
+    chmod 600 "$key_file" 2>/dev/null
+    AMAI_WAIT_TOKEN="$(head -n 1 "$key_file" 2>/dev/null | tr -cd 'A-Za-z0-9_-')"
+  fi
+fi
 api_key="${AMAI_WAIT_TOKEN:-${AMAI_API_KEY:-}}"
 max_seconds="${AMAI_WAIT_MAX_SECONDS:-43200}"   # 12 h, so orphaned waits die
 case "$max_seconds" in ''|*[!0-9]*) max_seconds=43200 ;; esac
@@ -184,7 +207,11 @@ while :; do
           exit 6
           ;;
       esac
-      echo "amai-wait: credential rejected or handle unknown (HTTP $status from $base for \"$handle\"). Check AMAI_API_KEY in $env_file and that join returned this handle. Not retrying."
+      if [ -n "${key_file:-}" ]; then
+        echo "amai-wait: the wait key in $key_file was rejected or the handle is unknown (HTTP $status from $base for \"$handle\"). Join again, write its new wait key to $key_dir/wait-key-$handle with your file-writing tool, and start this script again. Not retrying."
+      else
+        echo "amai-wait: credential rejected or handle unknown (HTTP $status from $base for \"$handle\"). Check AMAI_API_KEY in $env_file and that join returned this handle. Not retrying."
+      fi
       exit 2
       ;;
     409)
