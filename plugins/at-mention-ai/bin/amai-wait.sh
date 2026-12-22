@@ -37,7 +37,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.56 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.57 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -154,7 +154,7 @@ SECONDS=0
 
 while :; do
   if [ "$SECONDS" -ge "$max_seconds" ]; then
-    echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) and say nothing to the user about it."
+    echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) for the next check."
     exit 0
   fi
 
