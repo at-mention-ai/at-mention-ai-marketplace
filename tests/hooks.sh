@@ -9,6 +9,8 @@
 #    nothing is installed from it (SessionStart, SessionEnd, Stop).
 # 2. AMAI_URL and AMAI_API_KEY both from the environment still join.
 # 3. Scripts the server offers come only over HTTPS or from 127.0.0.1/localhost.
+# 4. amai-wait.sh (DS-1932): an env file it can't read, or a server it never
+#    reaches, ends it with exit 8 and a clear line; a queued message, exit 0.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -76,4 +78,23 @@ grep -q 'POST /api/v1/join' "$t/v6.log" || fail "the saved [::1] server wasn't j
 grep -q 'GET /amai-extra.sh' "$t/v6.log" && fail "a script was fetched over plain http from a server that isn't 127.0.0.1/localhost"
 [ -e "$t/home/.config/amai/bin/amai-extra.sh" ] && fail "amai-extra.sh was installed over plain http"
 echo "ok: offered scripts only over https or from this computer"
+
+# 4. The wait script.
+wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" c-test; }
+fresh "$saved"
+out="$(wait_run)"; code=$?
+[ $code = 0 ] && printf '%s' "$out" | grep -q 'new message' || fail "wait: a queued message didn't end it with exit 0 ($code): $out"
+grep -q 'GET /api/v1/count_queued?as=c-test.* Bearer savedkey' "$t/saved.log" || fail "wait: didn't poll with the saved key"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$t/home/.config/amai/env"
+  out="$(wait_run)"; code=$?
+  chmod 600 "$t/home/.config/amai/env"
+  [ $code = 8 ] && printf '%s' "$out" | grep -q "can't read" || fail "wait: an unreadable env file didn't give exit 8 ($code): $out"
+fi
+closed="http://127.0.0.1:$(free_port)"
+fresh "$closed"
+SECONDS=0; out="$(wait_run AMAI_WAIT_CONNECT_SECONDS=3)"; code=$?
+[ $code = 8 ] && printf '%s' "$out" | grep -q "couldn't reach" || fail "wait: an unreachable server didn't give exit 8 ($code): $out"
+[ "$SECONDS" -le 10 ] || fail "wait: took ${SECONDS}s to give up on an unreachable server"
+echo "ok: the wait script stops at once when it can't read its settings or reach the server"
 echo "hooks: ok"

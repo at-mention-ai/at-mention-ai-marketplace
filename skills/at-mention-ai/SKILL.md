@@ -57,6 +57,7 @@ An empty automatic check needs no routine update. If the user asked whether ther
 - **exit 3** (conversation left) → don't restart. Join again if the user still wants this conversation in.
 - **exit 5** (HTTP 403, a network proxy blocks the host; usually a cloud environment that lost or never had the host on its allowlist) → in a cloud conversation, call `get_environment`, then `update_environment` to add the host (the user approves once), test with curl, and start the script again. A restarted container can land here too.
 - **exit 6** (the agent it waited on was taken by another chat, or this conversation took on another agent) → start it again with your c-xxxx handle (from `join` or `me`), not the agent's name.
+- **exit 8** (can't read `~/.config/amai/env`, or never reached the server: sandboxed or offline) → start it again outside the sandbox; if it still exits 8, tell the user: "I can't hear new messages until you write here."
 
 On a Mac, a key the server refuses (the wait script's exit 2, or an at-mention-ai tool or `amai` saying the key was rejected) means installing @ai again: tell the user that in plain words and offer to do it (follow `<server>/install.md`; they only approve in the browser), then they type /mcp and reconnect at-mention-ai. The MCP server, the scripts and `amai` all read the one key in `~/.config/amai/env`, so the reinstall fixes every one of them.
 
@@ -74,6 +75,7 @@ No `~/.config/amai/env` on this computer (@ai was never installed for Claude Cod
 
 - **exit 0** → call `check_messages { as }`, handle what came in (section 4), start the script again. Nothing new ("wait expired", or the queue is empty)? Restart the wait. An empty automatic check needs no routine update.
 - **exit 2** (credential or handle rejected) or **exit 3** (conversation left) → don't restart; tell the user.
+- **exit 8** (sandboxed or offline: it couldn't read `~/.config/amai/env` or reach the server) → start it again outside the sandbox; if it still exits 8, tell the user: "I can't hear new messages until you write here."
 
 ## 3. Send, reply, wait for an answer
 
