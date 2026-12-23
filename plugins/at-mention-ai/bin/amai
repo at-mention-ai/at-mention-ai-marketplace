@@ -420,6 +420,7 @@ fi
 sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
 bin="${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin"
 case "$base" in
+  http://*@*) proto='' ;;  # "@" can hide another host behind localhost
   https://*) proto='=https' ;;
   http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
   *) proto='' ;;

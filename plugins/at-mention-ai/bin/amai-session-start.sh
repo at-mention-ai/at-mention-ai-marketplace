@@ -324,6 +324,7 @@ for s in $scripts; do
   [ -f "$config_dir/bin/$f" ] && [ "$(sum "$config_dir/bin/$f")" = "$want" ] && continue
   # Over HTTPS only (or from this computer), whichever script.
   case "$base" in
+    http://*@*) continue ;;  # "@" can hide another host behind localhost
     https://*) proto='=https' ;;
     http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
     *) continue ;;
