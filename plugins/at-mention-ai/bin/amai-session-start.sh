@@ -28,7 +28,9 @@
 #      to ~/.config/amai/.mcp-helper.log.
 #   2. Exits (silently, but for 1b's line) when AMAI_AUTOJOIN=0 (environment, a project's
 #      .claude/settings.json `env`, or ~/.config/amai/env), when there is no
-#      key, or in a scripted run (`claude -p`, the Agent SDK) unless
+#      key (the key in ~/.config/amai/env counts only for the AMAI_URL saved
+#      with it: an AMAI_URL from the environment naming another server needs
+#      its own AMAI_API_KEY, else one line says why it didn't join), or in a scripted run (`claude -p`, the Agent SDK) unless
 #      AMAI_AUTOJOIN_SCRIPTED=1.
 #   3. Joins: a conversation that joined before (a handle saved under
 #      ~/.config/amai/conversations/<session_id>, whatever `source` says:
@@ -49,7 +51,7 @@
 #      may add to it (`start_context` in the join answer);
 #      AMAI_START_EXTRAS=0 leaves that out. Scripts they offer (`scripts`:
 #      "name:sha256 …") are downloaded to ~/.config/amai/bin/ when missing or
-#      changed, and kept only if the SHA-256 matches. So are amai (the copy in
+#      changed (over HTTPS only, or from this computer), and kept only if the SHA-256 matches. So are amai (the copy in
 #      ~/.config/amai/bin, which then follows the server rather than the
 #      plugin; a server that stops listing it hands it back) and amai-protected, the
 #      protected-messages helper, which the server lists only once the account
@@ -122,15 +124,26 @@ done
 
 # 2. Settings: the environment wins over ~/.config/amai/env.
 env_file="${AMAI_ENV_FILE:-$config_dir/env}"
+file_url=""; file_key=""
 if [ -r "$env_file" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
     v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     case "$k" in
-      AMAI_URL|AMAI_API_KEY|AMAI_AUTOJOIN|AMAI_AUTOJOIN_SCRIPTED|AMAI_START_EXTRAS)
+      AMAI_URL) file_url="$v" ;;
+      AMAI_API_KEY) file_key="$v" ;;
+      AMAI_AUTOJOIN|AMAI_AUTOJOIN_SCRIPTED|AMAI_START_EXTRAS)
         eval "[ -n \"\${$k:-}\" ] || $k=\"\$v\"" ;;
     esac
   done < "$env_file"
+fi
+# The saved key belongs to the saved server (DS-2040): an AMAI_URL from the
+# environment naming another server gets no key (so no join, and no scripts
+# from it), unless AMAI_API_KEY comes from the environment too.
+[ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
+key_elsewhere=0
+if [ -z "${AMAI_API_KEY:-}" ] && [ -n "$file_key" ]; then
+  if [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; else key_elsewhere=1; fi
 fi
 
 # A scripted run: Claude Code sets CLAUDE_CODE_ENTRYPOINT=sdk-cli under
@@ -186,6 +199,10 @@ finish_early() {
 [ "${AMAI_AUTOJOIN:-1}" = "0" ] && finish_early
 base="${AMAI_URL:-}"; base="${base%/}"
 key="${AMAI_API_KEY:-}"
+if [ "$key_elsewhere" = 1 ] && [ "$scripted" = 0 ]; then
+  shown() { printf '%s' "$1" | tr -cd 'A-Za-z0-9:/._~%?&=+@[]-' | cut -c1-200; }
+  rename_note="${rename_note:+$rename_note }@ai: AMAI_URL in this session's environment ($(shown "$base")) isn't the server the key in $env_file was saved for ($(shown "${file_url%/}")), so this conversation didn't join @ai and the key wasn't sent. If the user asks for @ai, tell them in plain words: set AMAI_API_KEY for that server too, or remove AMAI_URL from the environment (a project's .claude/settings.json env can set it)."
+fi
 [ -n "$base" ] && [ -n "$key" ] || finish_early
 [ "$scripted" = 1 ] && [ "${AMAI_AUTOJOIN_SCRIPTED:-0}" != "1" ] && exit 0
 
@@ -286,9 +303,10 @@ else
 fi
 
 # Scripts the server offers: fetched when missing or changed, kept only if the SHA-256 matches.
+# Every one comes only over HTTPS (or from this computer itself; DS-2040).
 # amai-protected (the protected-messages helper, Node) is listed only for an
-# account with protection on; it comes only over HTTPS (or from this computer itself)
-# and must start #!/usr/bin/env node.
+# account with protection on, and must start #!/usr/bin/env node; amai must
+# start #!/usr/bin/env bash.
 scripts="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"scripts"[[:space:]]*:[[:space:]]*"\([a-z0-9.: -]*\)".*/\1/p' | head -n 1)"
 amai_listed=0
 for s in $scripts; do
@@ -304,27 +322,24 @@ for s in $scripts; do
     fi
   fi
   [ -f "$config_dir/bin/$f" ] && [ "$(sum "$config_dir/bin/$f")" = "$want" ] && continue
-  # amai and the protected-messages helper: over HTTPS only (or from this computer), and the right kind of script.
-  if [ "$f" = amai-protected ] || [ "$f" = amai ]; then
-    case "$base" in
-      https://*) proto='=https' ;;
-      http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
-      *) continue ;;
-    esac
-    shebang='#!/usr/bin/env node'; [ "$f" = amai ] && shebang='#!/usr/bin/env bash'
-    tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
-    if curl -fsS --proto "$proto" --max-time 8 "$base/$f" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] && head -n 1 "$tmp" | grep -qx "$shebang"; then
-      chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f" &&
-        { [ "$f" = amai ] && printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; true; }
-    fi
-    rm -f "$tmp" 2>/dev/null
-    continue
+  # Over HTTPS only (or from this computer), whichever script.
+  case "$base" in
+    http://*@*) continue ;;  # "@" can hide another host behind localhost
+    https://*) proto='=https' ;;
+    http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
+    *) continue ;;
+  esac
+  # amai and the protected-messages helper: the right kind of script, too.
+  shebang=""; limit=3
+  [ "$f" = amai-protected ] && { shebang='#!/usr/bin/env node'; limit=8; }
+  [ "$f" = amai ] && { shebang='#!/usr/bin/env bash'; limit=8; }
+  tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
+  if curl -fsS --proto "$proto" --max-time "$limit" "$base/$f" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] &&
+     { [ -z "$shebang" ] || head -n 1 "$tmp" | grep -qx "$shebang"; }; then
+    chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f" &&
+      { [ "$f" = amai ] && printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; true; }
   fi
-  if curl -fsS --max-time 3 "$base/$f" -o "$config_dir/bin/$f.new" 2>/dev/null && [ "$(sum "$config_dir/bin/$f.new")" = "$want" ]; then
-    chmod 755 "$config_dir/bin/$f.new" && mv -f "$config_dir/bin/$f.new" "$config_dir/bin/$f"
-  else
-    rm -f "$config_dir/bin/$f.new" 2>/dev/null
-  fi
+  rm -f "$tmp" 2>/dev/null
 done
 
 # A server that answered but doesn't list amai (any longer): the plugin's copy again.

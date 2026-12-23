@@ -41,15 +41,21 @@ next="$(head -n 1 "$state" 2>/dev/null | tr -cd '0-9')"
 later() { printf '%s\n' "$((now + $1))" > "$state" 2>/dev/null; }
 
 env_file="${AMAI_ENV_FILE:-$config_dir/env}"
+file_url=""; file_key=""
 if [ -r "$env_file" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
     v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     case "$k" in
-      AMAI_URL|AMAI_API_KEY|AMAI_NOTE_REMINDER) eval "[ -n \"\${$k:-}\" ] || $k=\"\$v\"" ;;
+      AMAI_URL) file_url="$v" ;;
+      AMAI_API_KEY) file_key="$v" ;;
+      AMAI_NOTE_REMINDER) [ -n "${AMAI_NOTE_REMINDER:-}" ] || AMAI_NOTE_REMINDER="$v" ;;
     esac
   done < "$env_file"
 fi
+# The saved key belongs to the saved server: never send it to another one (DS-2040).
+[ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
+if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
 [ "${AMAI_NOTE_REMINDER:-1}" = "0" ] && exit 0
 base="${AMAI_URL:-}"; base="${base%/}"
 key="${AMAI_API_KEY:-}"

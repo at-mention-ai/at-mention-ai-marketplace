@@ -13,6 +13,9 @@
 # 4. The standalone skill (skills/at-mention-ai/SKILL.md, for servers to serve
 #    and for claude.ai's skill upload) is the plugin's skill apart from its
 #    name and how it's invoked.
+# 4b. tests/hooks.sh: the hooks against a fake server (the saved key goes
+#    only to its own server; offered scripts only over HTTPS or from this
+#    computer). Needs python3 and curl.
 # 5. Optional word list: if SCRUB_PATTERNS_FILE names a file of Perl regexes,
 #    one per line, no tracked file may match any of them.
 #
@@ -38,6 +41,8 @@ standalone() { sed -e '/^name: /d' -e 's#/at-mention-ai:message#/at-mention-ai#g
 grep -qx 'name: at-mention-ai' skills/at-mention-ai/SKILL.md || fail "skills/at-mention-ai/SKILL.md isn't named at-mention-ai"
 [ "$(standalone skills/at-mention-ai/SKILL.md)" = "$(standalone plugins/at-mention-ai/skills/message/SKILL.md)" ] \
   || fail "skills/at-mention-ai/SKILL.md differs from the plugin's skill (plugins/at-mention-ai/skills/message/SKILL.md) beyond its name: copy the change across"
+
+tests/hooks.sh >/dev/null || fail "tests/hooks.sh failed (run it to see why)"
 
 command -v gitleaks >/dev/null || fail "gitleaks isn't installed (brew install gitleaks)"
 command -v trufflehog >/dev/null || fail "trufflehog isn't installed (brew install trufflehog)"

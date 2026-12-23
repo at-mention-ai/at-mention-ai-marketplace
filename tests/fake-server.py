@@ -1,0 +1,32 @@
+"""A fake @ai server for tests/hooks.sh: logs each request (method, path,
+Authorization) to argv[2], answers join with a handle and one offered script
+(amai-extra.sh), and serves that script. Listens on 127.0.0.1 or ::1 (argv[3])
+at the port in argv[1]."""
+import hashlib, http.server, json, socket, sys
+
+port, log, host = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+EXTRA = b"#!/usr/bin/env bash\necho extra\n"
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def note(self):
+        with open(log, "a") as f:
+            f.write(f"{self.command} {self.path} {self.headers.get('Authorization', '-')}\n")
+    def send(self, code, body, ctype="application/json"):
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        self.note(); self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/api/v1/join":
+            sha = hashlib.sha256(EXTRA).hexdigest()
+            self.send(200, json.dumps({"handle": "c-test", "queued": 0, "scripts": f"amai-extra.sh:{sha}"}).encode())
+        else:
+            self.send(200, b"{}")
+    def do_GET(self):
+        self.note()
+        if self.path == "/amai-extra.sh": self.send(200, EXTRA, "text/plain")
+        else: self.send(404, b"")
+
+class S(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+S((host, port), H).serve_forever()

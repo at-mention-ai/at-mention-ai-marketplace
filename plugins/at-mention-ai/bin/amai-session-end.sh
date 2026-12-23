@@ -24,16 +24,20 @@ handle="$(head -n 1 "$handle_file" | tr -cd 'a-z0-9-')"
 [ -n "$handle" ] || exit 0
 
 env_file="${AMAI_ENV_FILE:-$config_dir/env}"
+file_url=""; file_key=""
 if [ -r "$env_file" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#export }"; k="${line%%=*}"; v="${line#*=}"; v="${v%$'\r'}"
     v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     case "$k" in
-      AMAI_URL) [ -n "${AMAI_URL:-}" ] || AMAI_URL="$v" ;;
-      AMAI_API_KEY) [ -n "${AMAI_API_KEY:-}" ] || AMAI_API_KEY="$v" ;;
+      AMAI_URL) file_url="$v" ;;
+      AMAI_API_KEY) file_key="$v" ;;
     esac
   done < "$env_file"
 fi
+# The saved key belongs to the saved server: never send it to another one (DS-2040).
+[ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
+if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
 base="${AMAI_URL:-}"; base="${base%/}"
 key="${AMAI_API_KEY:-}"
 [ -n "$base" ] && [ -n "$key" ] || exit 0
