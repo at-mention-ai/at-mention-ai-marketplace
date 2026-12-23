@@ -50,7 +50,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.63 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.64 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -85,7 +85,7 @@ fi
 env_file="${AMAI_ENV_FILE:-$HOME/.config/amai/env}"
 file_url=""; file_key=""
 # There but unreadable (a sandbox, usually): say so now, rather than carry on
-# without the key and retry a network the same sandbox blocks (DS-1932).
+# without the key and retry a network the same sandbox blocks.
 if [ -e "$env_file" ] && ! { : < "$env_file"; } 2>/dev/null; then
   echo "amai-wait: can't read $env_file (sandboxed?). Run this outside the sandbox."
   exit 8
@@ -349,7 +349,7 @@ while :; do
   esac
 
   # Never reached the server (a sandbox or no network): stop with a clear line
-  # rather than look alive while hearing nothing (DS-1932).
+  # rather than look alive while hearing nothing.
   pause=$backoff
   if [ -z "$reached" ]; then
     if [ "$SECONDS" -ge "$CONNECT_GRACE" ]; then
