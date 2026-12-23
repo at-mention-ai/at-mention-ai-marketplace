@@ -34,6 +34,10 @@
 #      on another agent): restart it with the conversation's c-xxxx handle
 #   7  the Claude Code session that started it has ended (crashed or killed):
 #      nobody is listening, so the chat must stop showing as Awake
+#   8  can't run from here: ~/.config/amai/env exists but can't be read, or the
+#      server was never reached in the first AMAI_WAIT_CONNECT_SECONDS (60 s).
+#      Usually a sandbox (Antigravity's) or no network: run it outside the
+#      sandbox. Once a poll has reached the server, outages are retried as before.
 #   64 bad usage
 #
 # Parent watch: started under Claude Code (a `claude` process among its
@@ -46,7 +50,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.62 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.63 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -58,6 +62,9 @@ RECONNECT_SECONDS=2      # the short pause before reconnecting after a 524 or a 
 MIN_POLL_SECONDS=2       # a "no messages" answer faster than this means the server isn't holding the request
 BACKOFF_START=5
 BACKOFF_MAX=60
+CONNECT_TIMEOUT=20       # curl's limit on connecting (not on the held poll)
+CONNECT_GRACE="${AMAI_WAIT_CONNECT_SECONDS:-60}"   # never reached the server by then: exit 8
+case "$CONNECT_GRACE" in ''|*[!0-9]*) CONNECT_GRACE=60 ;; esac
 
 handle="${1:-}"
 handle="${handle#@}"
@@ -77,6 +84,12 @@ fi
 # already in the environment wins.
 env_file="${AMAI_ENV_FILE:-$HOME/.config/amai/env}"
 file_url=""; file_key=""
+# There but unreadable (a sandbox, usually): say so now, rather than carry on
+# without the key and retry a network the same sandbox blocks (DS-1932).
+if [ -e "$env_file" ] && ! { : < "$env_file"; } 2>/dev/null; then
+  echo "amai-wait: can't read $env_file (sandboxed?). Run this outside the sandbox."
+  exit 8
+fi
 if [ -r "$env_file" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#export }"
@@ -139,9 +152,9 @@ poll() {
     escaped="${api_key//\\/\\\\}"
     escaped="${escaped//\"/\\\"}"
     printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-      curl -sS --config - --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
+      curl -sS --config - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
   else
-    curl -sS --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
+    curl -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
   fi
 }
 
@@ -226,6 +239,7 @@ fi
 
 backoff=$BACKOFF_START
 last_error=""
+reached=""   # set once any poll gets an HTTP answer
 SECONDS=0
 
 while :; do
@@ -243,6 +257,7 @@ while :; do
   status="${tail_line%% *}"
   server_max="${tail_line#* }"
   case "$status" in ''|*[!0-9]*) status=000 ;; esac
+  [ "$status" != 000 ] && reached=1
   # Follow the server's longest hold, so a poll never asks for more than it
   # gets and curl's timeout always outlasts it.
   case "$server_max" in
@@ -317,7 +332,7 @@ while :; do
     000|502|504)
       # A connection cut mid-hold (a proxy or a network blip) isn't an outage:
       # reconnect after a short pause. One that fails fast is: back off.
-      if [ $((SECONDS - started)) -ge "$LONG_HOLD_SECONDS" ]; then
+      if [ -n "$reached" ] && [ $((SECONDS - started)) -ge "$LONG_HOLD_SECONDS" ]; then
         backoff=$BACKOFF_START
         sleep "$RECONNECT_SECONDS"
         continue
@@ -333,8 +348,20 @@ while :; do
       ;;
   esac
 
+  # Never reached the server (a sandbox or no network): stop with a clear line
+  # rather than look alive while hearing nothing (DS-1932).
+  pause=$backoff
+  if [ -z "$reached" ]; then
+    if [ "$SECONDS" -ge "$CONNECT_GRACE" ]; then
+      echo "amai-wait: couldn't reach $base in ${SECONDS}s. Probably sandboxed or offline: run this outside the sandbox, or check the network, then start it again."
+      exit 8
+    fi
+    # Don't sleep past the deadline: one last try right at it.
+    [ $((SECONDS + pause)) -gt "$CONNECT_GRACE" ] && pause=$((CONNECT_GRACE - SECONDS))
+  fi
+
   # Network error, 429, 5xx or a garbled answer: back off 5, 10, 20, 40, 60, 60…
-  sleep "$backoff"
+  sleep "$pause"
   backoff=$((backoff * 2))
   [ "$backoff" -gt "$BACKOFF_MAX" ] && backoff=$BACKOFF_MAX
 done
