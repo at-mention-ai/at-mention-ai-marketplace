@@ -4,11 +4,18 @@
 #
 # Claude Code runs it each time the session finishes answering, with the
 # hook's JSON on stdin (session_id, stop_hook_active). When this
-# conversation holds an agent whose note hasn't been saved in the last 4
-# hours (or ever), it answers {"decision":"block","reason":…} once, so the
-# model saves the note (or says there's nothing new) before it stops. At most
-# one reminder every 4 hours per conversation; it asks the server at most
-# once an hour; never while answering a reminder (stop_hook_active).
+# conversation has held an agent for at least 4 hours and the agent's note
+# hasn't been saved in the last 4 hours (or ever), it answers
+# {"decision":"block","reason":…} once, so the model saves the note (or says
+# there's nothing new) before it stops. At most one reminder every 4 hours per
+# conversation; it asks the server at most once an hour; never while
+# answering a reminder (stop_hook_active).
+#
+# Never in the first 4 hours a conversation holds an agent (DS-2000): a chat
+# that just took on a new agent has nothing to save yet, and Claude Code
+# shows a block as "Stop hook reported a problem". The first Stop that sees
+# it holding @X writes "X <epoch>" to <session_id>.held; a different agent
+# (or none) starts that over.
 #
 # Silent when the conversation hasn't joined (no handle file), holds no
 # agent, AMAI_NOTE_REMINDER=0, or the server can't be reached in time.
@@ -55,8 +62,23 @@ op() {
 }
 
 # The agent this conversation holds.
-agent="$(op me "{\"as\":\"$handle\"}" | sed -n 's/.*"agent"[[:space:]]*:[[:space:]]*"@\([a-z0-9-]*\)".*/\1/p' | head -n 1)"
-if [ -z "$agent" ]; then later 3600; exit 0; fi
+# No answer (server unreachable or slow): change nothing, try next time.
+me="$(op me "{\"as\":\"$handle\"}")"
+[ -n "$me" ] || exit 0
+agent="$(printf '%s' "$me" | sed -n 's/.*"agent"[[:space:]]*:[[:space:]]*"@\([a-z0-9-]*\)".*/\1/p' | head -n 1)"
+held_file="$handle_file.held"
+if [ -z "$agent" ]; then rm -f "$held_file" 2>/dev/null; later 3600; exit 0; fi
+
+# Since when it has held that agent ("agent epoch" in <session_id>.held).
+# First seen now, or held under 4 hours: no reminder yet; look again in an hour.
+held_agent=""; held_since=""
+[ -r "$held_file" ] && read -r held_agent held_since < "$held_file" || true
+held_since="$(printf '%s' "$held_since" | tr -cd '0-9')"
+if [ "$held_agent" != "$agent" ] || [ -z "$held_since" ]; then
+  printf '%s %s\n' "$agent" "$now" > "$held_file" 2>/dev/null
+  later 3600; exit 0
+fi
+if [ $((now - held_since)) -lt 14400 ]; then later 3600; exit 0; fi
 
 # Its list_agents entry: when its note was last saved (note_saved; none if
 # never saved, or if the note lives in another tool, which is reminded on
