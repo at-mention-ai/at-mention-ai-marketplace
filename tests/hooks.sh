@@ -13,6 +13,9 @@
 #    reaches, ends it with exit 8 and a clear line; a queued message, exit 0.
 # 5. amai-wait.sh: @ai's own 403 (a JSON body) gives the server's message and
 #    exit 4; any other 403 (a proxy's HTML page) gives the proxy line, exit 5.
+# 6. amai-wait.sh's parent watch: the app that started it (any app, not only
+#    claude) going away ends it with exit 7; started detached (nothing but
+#    shells between it and PID 1), it keeps waiting.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -113,4 +116,35 @@ for path in "$PATH" "$(dirname "$(command -v curl)"):/usr/bin:/bin"; do # with j
   [ $code = 5 ] && printf '%s' "$out" | grep -q "proxy" || fail "wait: an HTML 403 didn't give the proxy line and exit 5 ($code): $out"
 done
 echo "ok: @ai's own 403 is said as @ai's refusal; any other 403 is a proxy"
+
+# 6. The parent watch. A fake app (python3, so not a shell, like devin or droid) runs the script under a shell, as
+# Claude Code's Bash tool does; killing the app must end the script with exit 7 within a few seconds.
+fresh "$saved"
+rm -f "$t/w.out" "$t/w.code"
+env -i PATH="$PATH" HOME="$t/home" python3 -c 'import subprocess, sys; subprocess.run(["bash", "-c", sys.argv[1]])' \
+  "bash '$bin/amai-wait.sh' c-hold > '$t/w.out' 2>&1; echo \$? > '$t/w.code'" </dev/null >/dev/null 2>&1 & app=$!; pids="$pids $app"
+for _ in $(seq 50); do grep -q 'count_queued?as=c-hold' "$t/saved.log" && break; sleep 0.1; done
+grep -q 'count_queued?as=c-hold' "$t/saved.log" || fail "wait: the watched script never polled"
+kill -9 $app; wait $app 2>/dev/null
+for _ in $(seq 100); do [ -s "$t/w.code" ] && break; sleep 0.1; done
+code="$(cat "$t/w.code" 2>/dev/null)"
+[ "$code" = 7 ] && grep -q "has ended" "$t/w.out" || fail "wait: its app ending didn't end it with exit 7 (${code:-still running}): $(cat "$t/w.out")"
+echo "ok: the wait script stops when the app that started it ends"
+# Detached: the starter exits and the shell running the script is re-parented (to PID 1) before it starts. Nothing
+# to watch, so it keeps polling.
+: > "$t/saved.log"; rm -f "$t/d.pid"
+env -i PATH="$PATH" HOME="$t/home" python3 -c '
+import os, sys, time
+if os.fork(): os._exit(0)
+p = os.getppid()
+while os.getppid() == p: time.sleep(0.05)
+os.execvp("bash", ["bash", "-c", sys.argv[1]])' "echo \$\$ > '$t/d.pid'; exec bash '$bin/amai-wait.sh' c-hold > '$t/d.out' 2>&1"
+for _ in $(seq 50); do [ -s "$t/d.pid" ] && break; sleep 0.1; done
+dpid="$(cat "$t/d.pid" 2>/dev/null)"; [ -n "$dpid" ] || fail "wait: the detached script didn't start"
+pids="$pids $dpid"
+sleep 8
+kill -0 "$dpid" 2>/dev/null || fail "wait: started detached, it stopped: $(cat "$t/d.out")"
+[ "$(grep -c 'count_queued?as=c-hold' "$t/saved.log")" -ge 2 ] || fail "wait: started detached, it stopped polling"
+kill "$dpid"
+echo "ok: started detached, the wait script keeps waiting"
 echo "hooks: ok"

@@ -34,25 +34,31 @@
 #      blocks the host; allow it, restart
 #   6  the agent this script waits on was taken by another chat (or this one took
 #      on another agent): restart it with the conversation's c-xxxx handle
-#   7  the Claude Code session that started it has ended (crashed or killed):
-#      nobody is listening, so the chat must stop showing as Awake
+#   7  the app that started it (Claude Code, Devin, droid, a terminal...) has
+#      ended (closed, crashed or killed): nobody is listening, so the chat must
+#      stop showing as Awake
 #   8  can't run from here: ~/.config/amai/env exists but can't be read, or the
 #      server was never reached in the first AMAI_WAIT_CONNECT_SECONDS (60 s).
 #      Usually a sandbox (Antigravity's) or no network: run it outside the
 #      sandbox. Once a poll has reached the server, outages are retried as before.
 #   64 bad usage
 #
-# Parent watch: started under Claude Code (a `claude` process among its
-# ancestors), the script stops with exit 7 within a few seconds of that process
-# ending, so a crashed or killed chat stops showing as Awake. A /exit already
-# stopped it; a crash used to leave it polling for up to 12 h. With no claude
-# ancestor (Antigravity's daemon, the Codex helper, a terminal) nothing changes.
+# Parent watch: at launch the script notes the app that started it: the first
+# process above it that isn't a shell or a wrapper (sh, bash, zsh, env,
+# timeout...), so Claude Code's `claude`, Devin's `devin`, Factory's `droid`,
+# Antigravity's language server, Copilot's VS Code, or a terminal. It stops with
+# exit 7 within a few seconds of that process ending (or its PID being reused by
+# another process), so a closed terminal, crash or kill stops the chat showing as
+# Awake. Without it a closed terminal left it polling for up to 12 h.
+# Started detached (nothing but shells between it and PID 1, as with a helper
+# script run by launchd or `nohup ... &` from a shell that has since exited),
+# there's no app to watch and nothing changes.
 # AMAI_WAIT_WATCH_PARENT=0 turns the watch off.
 #
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.65 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.66 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -179,23 +185,30 @@ json_string() {
 
 server_message() { json_string "$1" message; }
 
-# Parent watch (exit 7). Walk up from our parent to the first process named
-# claude (`ps -o comm=` is the binary's name on macOS and Linux; Linux cuts it at
-# 15 characters, which "claude" fits). Stop at PID 1 or after 30 steps.
-find_claude_pid() {
-  local pid=$PPID comm args i=0
+# Parent watch (exit 7). Walk up from our parent past shells and wrappers to the
+# first other process: the app that started us. `ps -o comm=` is the binary's
+# name (a path on macOS, cut at 15 characters on Linux; a login shell's starts
+# with "-"). None before PID 1 or after 30 steps: started detached, no watch.
+# Prints "<pid> <name>".
+find_app() {
+  local pid=$PPID comm i=0
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ $i -lt 30 ]; do
     comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
     comm="${comm##*/}"
-    args="$(ps -o args= -p "$pid" 2>/dev/null)"
-    args="${args%% *}"
-    args="${args##*/}"
-    if [ "$comm" = claude ] || [ "$args" = claude ]; then echo "$pid"; return 0; fi
+    comm="${comm#-}"
+    [ -n "$comm" ] || return 1
+    case "$comm" in
+      sh|bash|zsh|dash|ksh|mksh|fish|tcsh|csh|login|env|nohup|nice|timeout|gtimeout|setsid|script|sudo|su|xargs|stdbuf|caffeinate|bwrap|sandbox-exec|launchd|init|systemd) ;;
+      *) echo "$pid $comm"; return 0 ;;
+    esac
     pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
     i=$((i + 1))
   done
   return 1
 }
+# When a process started (`ps -o lstart=`, on macOS and Linux), to tell it from a
+# later one given the same PID.
+started_at() { ps -o lstart= -p "$1" 2>/dev/null; }
 
 # Kill a process and everything under it (the poll's subshell and its curl), so
 # the held request ends now rather than when the server answers.
@@ -210,17 +223,31 @@ kill_tree() {
   kill -TERM "$1" 2>/dev/null
 }
 
-claude_pid=""
+app_pid=""; app_name=""; app_start=""
 if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
-  claude_pid="$(find_claude_pid)" || claude_pid=""
+  app="$(find_app)" || app=""
+  if [ -n "$app" ]; then
+    app_pid="${app%% *}"; app_name="${app#* }"
+    app_start="$(started_at "$app_pid")"
+  fi
 fi
 
+# Still there: the same PID, and (when ps told us at launch) the same start time.
+app_alive() {
+  kill -0 "$app_pid" 2>/dev/null || return 1
+  [ -z "$app_start" ] || [ "$(started_at "$app_pid")" = "$app_start" ]
+}
+
 parent_gone() {
-  echo "amai-wait: the Claude Code session that started this script (pid $claude_pid) has ended, so it stopped waiting for $handle. A resumed session starts its own wait."
+  if [ "$app_name" = claude ]; then
+    echo "amai-wait: the Claude Code session that started this script (pid $app_pid) has ended, so it stopped waiting for $handle. A resumed session starts its own wait."
+  else
+    echo "amai-wait: the app that started this script ($app_name, pid $app_pid) has ended, so it stopped waiting for $handle. A reopened chat starts its own wait."
+  fi
   exit 7
 }
 
-if [ -n "$claude_pid" ]; then
+if [ -n "$app_pid" ]; then
   main_pid=$$
   # The watchdog signals with USR1 (after ending the poll, since bash runs a trap
   # only once the command in front finishes); TERM keeps its default, so stopping
@@ -228,12 +255,13 @@ if [ -n "$claude_pid" ]; then
   # No EXIT trap: bash 3.2 then defers TERM too. The watchdog ends by itself
   # within 3 s of this script ending.
   trap parent_gone USR1
-  # One `kill -0` every 3 s: no CPU to speak of. Its output goes nowhere, so it
-  # never holds the background task's (or a caller's $(…)) output open.
+  # One check every 3 s (a `kill -0`, and a `ps` for the start time): no CPU to
+  # speak of. Its output goes nowhere, so it never holds the background task's
+  # (or a caller's $(…)) output open.
   (
     self="$(exec sh -c 'echo $PPID')"   # this subshell's pid (bash 3.2 has no BASHPID)
     while kill -0 "$main_pid" 2>/dev/null; do
-      if ! kill -0 "$claude_pid" 2>/dev/null; then
+      if ! app_alive; then
         for child in $(children "$main_pid"); do
           [ "$child" = "$self" ] && continue
           kill_tree "$child"
@@ -252,7 +280,7 @@ reached=""   # set once any poll gets an HTTP answer
 SECONDS=0
 
 while :; do
-  if [ -n "$claude_pid" ] && ! kill -0 "$claude_pid" 2>/dev/null; then parent_gone; fi
+  if [ -n "$app_pid" ] && ! app_alive; then parent_gone; fi
   if [ "$SECONDS" -ge "$max_seconds" ]; then
     echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) for the next check."
     exit 0
