@@ -16,6 +16,10 @@
 # 6. amai-wait.sh's parent watch: the app that started it (any app, not only
 #    claude) going away ends it with exit 7; started detached (nothing but
 #    shells between it and PID 1), it keeps waiting.
+# 7. amai-wait.sh stays current: run as the stable copy, it switches (in place,
+#    exec) to a newer installed plugin's copy, at launch and while waiting, and
+#    installs it as the stable copy; never to an older one, and never when run
+#    from anywhere else. The parent watch carries over.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -147,4 +151,55 @@ kill -0 "$dpid" 2>/dev/null || fail "wait: started detached, it stopped: $(cat "
 [ "$(grep -c 'count_queued?as=c-hold' "$t/saved.log")" -ge 2 ] || fail "wait: started detached, it stopped polling"
 kill "$dpid"
 echo "ok: started detached, the wait script keeps waiting"
+# 7. Staying current. A fake installed plugin (installed_plugins.json, as Claude Code writes it) bundles a "9.9.9"
+# copy that says so when it starts.
+stable="$t/home/.config/amai/bin/amai-wait.sh"
+as_version() { sed -e "s/^# amai-plugin-version: .*/# amai-plugin-version: $1/" -e "/^# amai-plugin-version: /a\\
+echo \"amai-wait: this is $1\"" "$bin/amai-wait.sh" > "$2"; chmod 755 "$2"; }
+install_plugin() { # version
+  mkdir -p "$t/home/.claude/plugins/cache/at-mention-ai/at-mention-ai/$1/bin"
+  as_version "$1" "$t/home/.claude/plugins/cache/at-mention-ai/at-mention-ai/$1/bin/amai-wait.sh"
+  printf '{\n  "version": 2,\n  "plugins": {\n    "at-mention-ai@at-mention-ai": [\n      {\n        "scope": "user",\n        "installPath": "%s",\n        "version": "%s"\n      }\n    ]\n  }\n}\n' \
+    "$t/home/.claude/plugins/cache/at-mention-ai/at-mention-ai/$1" "$1" > "$t/home/.claude/plugins/installed_plugins.json"
+}
+stable_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$stable" c-test; }
+fresh "$saved"; mkdir -p "$t/home/.config/amai/bin"
+as_version 0.0.1 "$stable"; install_plugin 9.9.9
+out="$(stable_run)"; code=$?
+[ $code = 0 ] && printf '%s' "$out" | grep -q 'this is 9.9.9' && printf '%s' "$out" | grep -q 'new message' || fail "refresh: the stable copy didn't switch to the newer plugin's at launch ($code): $out"
+grep -q '^# amai-plugin-version: 9.9.9' "$stable" || fail "refresh: the newer copy wasn't installed as the stable copy"
+ls -A "$t/home/.config/amai/bin" | grep -q '^\.amai-wait' && fail "refresh: left a temporary file behind"
+# Never an older one, and never from anywhere but the stable copy.
+as_version 0.0.5 "$stable"; install_plugin 0.0.2
+out="$(stable_run)"; printf '%s' "$out" | grep -q 'this is 0.0.2' && fail "refresh: moved to an older copy: $out"
+grep -q '^# amai-plugin-version: 0.0.5' "$stable" || fail "refresh: an older copy replaced the stable one"
+install_plugin 9.9.9; as_version 0.0.1 "$t/elsewhere.sh"
+out="$(env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$t/elsewhere.sh" c-test)"
+printf '%s' "$out" | grep -q 'this is 9.9.9' && fail "refresh: a copy outside ~/.config/amai/bin switched: $out"
+out="$(stable_run AMAI_WAIT_REFRESH=0)"; printf '%s' "$out" | grep -q 'this is 9.9.9' && fail "refresh: AMAI_WAIT_REFRESH=0 didn't turn it off: $out"
+echo "ok: the stable wait script moves to a newer installed plugin's copy at launch, never to an older one"
+# While waiting, under a watched app: the plugin is updated mid-wait; it switches in place (same pid, no exit), keeps
+# polling, and still stops with exit 7 when the app ends.
+rm -rf "$t/home/.claude"; as_version 0.0.1 "$stable"; : > "$t/saved.log"; rm -f "$t/w.out" "$t/w.code" "$t/w.pid"
+# The shell that started it exits first, so the script's parent is PID 1 by the time it switches: the watch must carry over.
+env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_REFRESH_SECONDS=1 python3 -c 'import subprocess, sys, time; subprocess.run(["bash", "-c", sys.argv[1]]); time.sleep(600)' \
+  "bash '$stable' c-hold > '$t/w.out' 2>&1 & echo \$! > '$t/w.pid'; sleep 1" </dev/null >/dev/null 2>&1 & app=$!; pids="$pids $app"
+for _ in $(seq 50); do grep -q 'count_queued?as=c-hold' "$t/saved.log" && break; sleep 0.1; done
+grep -q 'count_queued?as=c-hold' "$t/saved.log" || fail "refresh: the waiting script never polled"
+wpid="$(cat "$t/w.pid")"; pids="$pids $wpid"
+sleep 1.5 # the starting shell has exited
+install_plugin 9.9.9
+for _ in $(seq 100); do grep -q 'this is 9.9.9' "$t/w.out" && break; sleep 0.1; done
+grep -q 'this is 9.9.9' "$t/w.out" || fail "refresh: a waiting script didn't switch to the updated plugin's copy: $(cat "$t/w.out")"
+kill -0 "$wpid" 2>/dev/null || fail "refresh: the switch ended the process"
+grep -q '^# amai-plugin-version: 9.9.9' "$stable" || fail "refresh: mid-wait, the newer copy wasn't installed"
+: > "$t/saved.log"; for _ in $(seq 60); do grep -q 'count_queued?as=c-hold' "$t/saved.log" && break; sleep 0.1; done
+grep -q 'count_queued?as=c-hold' "$t/saved.log" || fail "refresh: after switching, it stopped polling"
+kill -9 $app; wait $app 2>/dev/null
+for _ in $(seq 100); do kill -0 "$wpid" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$wpid" 2>/dev/null && fail "refresh: after switching, its app ending didn't end it"
+grep -q "has ended" "$t/w.out" || fail "refresh: after switching, no exit-7 line: $(cat "$t/w.out")"
+for _ in $(seq 50); do pgrep -f "$stable" >/dev/null 2>&1 || break; sleep 0.1; done # a watchdog ends within 3 s
+pgrep -f "$stable" >/dev/null 2>&1 && fail "refresh: a watchdog or script outlived it"
+echo "ok: a waiting script switches to the updated plugin's copy in place and keeps its parent watch"
 echo "hooks: ok"

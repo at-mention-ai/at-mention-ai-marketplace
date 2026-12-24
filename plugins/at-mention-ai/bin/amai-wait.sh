@@ -58,7 +58,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.66 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.67 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -70,6 +70,8 @@ RECONNECT_SECONDS=2      # the short pause before reconnecting after a 524 or a 
 MIN_POLL_SECONDS=2       # a "no messages" answer faster than this means the server isn't holding the request
 BACKOFF_START=5
 BACKOFF_MAX=60
+REFRESH_SECONDS="${AMAI_WAIT_REFRESH_SECONDS:-60}"   # how often it looks for a newer copy while waiting
+case "$REFRESH_SECONDS" in ''|*[!0-9]*) REFRESH_SECONDS=60 ;; esac
 CONNECT_TIMEOUT=20       # curl's limit on connecting (not on the held poll)
 CONNECT_GRACE="${AMAI_WAIT_CONNECT_SECONDS:-60}"   # never reached the server by then: exit 8
 case "$CONNECT_GRACE" in ''|*[!0-9]*) CONNECT_GRACE=60 ;; esac
@@ -87,6 +89,68 @@ if ! command -v curl >/dev/null 2>&1; then
   echo "amai-wait: curl is required." >&2
   exit 64
 fi
+
+# Staying current. Run as ~/.config/amai/bin/amai-wait.sh (the stable copy the
+# plugin's session-start hook makes), the script looks for a newer copy: one a
+# newer installed @ai plugin bundles (Claude Code's installed_plugins.json says
+# where each installed plugin lives), or a newer stable copy another listener
+# already put in place. Then it installs it as the stable copy and switches to
+# it in place (exec: same process, same app watched, the rest of its lifetime
+# carried over), without waking the chat. It looks at launch and about once a
+# minute while waiting, so after `claude plugin update` and /reload-plugins
+# (which doesn't run the session-start hook) every listener on the computer,
+# whichever app started it, moves to the new script within a poll or two.
+# Never moves to an older or equal version ("amai-plugin-version" line).
+# A copy run from anywhere else (the plugin's own folder, a downloaded copy)
+# never does this. AMAI_WAIT_REFRESH=0 turns it off.
+version_line() { sed -n 's/^# amai-plugin-version: \([0-9.]*\).*/\1/p' "$1" 2>/dev/null | head -n 1; }
+# Whether dotted version $1 is newer than $2.
+version_gt() { awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m; for (i = 1; i <= k; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'; }
+running_version="$(version_line "$0")"
+stable_dir="$(cd "${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin" 2>/dev/null && pwd -P)"
+self_path="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)/$(basename "$0")"
+refresh_on=0
+if [ "${AMAI_WAIT_REFRESH:-1}" != 0 ] && [ -n "$running_version" ] && [ -n "$stable_dir" ] && [ "$self_path" = "$stable_dir/amai-wait.sh" ]; then
+  refresh_on=1
+fi
+# The bundled amai-wait.sh of each installed at-mention-ai plugin, one per line.
+plugin_copies() {
+  local list="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+  [ -r "$list" ] || return 0
+  tr ',{}[]' '\n\n\n\n\n' < "$list" 2>/dev/null |
+    sed -n 's/^[[:space:]]*"installPath"[[:space:]]*:[[:space:]]*"\([^"]*\/at-mention-ai\/[0-9][0-9.]*\)\/*"[[:space:]]*$/\1\/bin\/amai-wait.sh/p'
+}
+# Switch to a newer copy, if there is one. $1: seconds of lifetime left, if known.
+refresh_listener() {
+  [ "$refresh_on" = 1 ] || return 0
+  local stable="$stable_dir/amai-wait.sh" best="" best_v="$running_version" f v tmp
+  v="$(version_line "$stable")"
+  if [ -n "$v" ] && version_gt "$v" "$best_v"; then best="$stable"; best_v="$v"; fi
+  while IFS= read -r f; do
+    [ -f "$f" ] && head -n 1 "$f" 2>/dev/null | grep -qx '#!/usr/bin/env bash' || continue
+    v="$(version_line "$f")"
+    if [ -n "$v" ] && version_gt "$v" "$best_v"; then best="$f"; best_v="$v"; fi
+  done <<EOF
+$(plugin_copies)
+EOF
+  [ -n "$best" ] || return 0
+  if [ "$best" != "$stable" ]; then
+    tmp="$(mktemp "$stable_dir/.amai-wait.sh.XXXXXX" 2>/dev/null)" &&
+      if cp "$best" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$stable" 2>/dev/null; then best="$stable"; else rm -f "$tmp" 2>/dev/null; fi
+  fi
+  [ -r "$best" ] || return 0
+  stop_watchdog
+  # Carried over: the lifetime left, the app being watched (the new copy can't find it again once the shell that
+  # started this script has exited), and whether a poll ever reached the server (so an outage stays retried).
+  [ -n "${1:-}" ] && export AMAI_WAIT_MAX_SECONDS="$1"
+  if [ -n "${app_pid:-}" ]; then export AMAI_WAIT_APP_PID="$app_pid" AMAI_WAIT_APP_NAME="$app_name" AMAI_WAIT_APP_START="$app_start"; fi
+  [ -n "${reached:-}" ] && export AMAI_WAIT_REACHED=1
+  shopt -s execfail
+  exec bash "$best" "$handle"
+  refresh_on=0   # couldn't start it: carry on as this version
+}
+stop_watchdog() { :; }
+refresh_listener
 
 # Read KEY=value lines for our two settings; never executes the file. A value
 # already in the environment wins.
@@ -224,7 +288,13 @@ kill_tree() {
 }
 
 app_pid=""; app_name=""; app_start=""
-if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
+# Switched to from an older copy (see "Staying current"): watch the app it watched.
+carried_pid="${AMAI_WAIT_APP_PID:-}"; carried_name="${AMAI_WAIT_APP_NAME:-}"; carried_start="${AMAI_WAIT_APP_START:-}"
+unset AMAI_WAIT_APP_PID AMAI_WAIT_APP_NAME AMAI_WAIT_APP_START
+case "$carried_pid" in ''|*[!0-9]*) carried_pid="" ;; esac
+if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && [ -n "$carried_pid" ]; then
+  app_pid="$carried_pid"; app_name="$carried_name"; app_start="$carried_start"
+elif [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
   app="$(find_app)" || app=""
   if [ -n "$app" ]; then
     app_pid="${app%% *}"; app_name="${app#* }"
@@ -272,18 +342,27 @@ if [ -n "$app_pid" ]; then
       sleep 3
     done
   ) </dev/null >/dev/null 2>&1 &
+  watchdog_pid=$!
+  # Before switching to a newer copy: the new one starts its own watchdog.
+  stop_watchdog() { kill "$watchdog_pid" 2>/dev/null; wait "$watchdog_pid" 2>/dev/null; trap - USR1; }
 fi
 
 backoff=$BACKOFF_START
 last_error=""
-reached=""   # set once any poll gets an HTTP answer
+reached="${AMAI_WAIT_REACHED:-}"   # set once any poll gets an HTTP answer (carried over a switch to a newer copy)
+unset AMAI_WAIT_REACHED
 SECONDS=0
+refreshed_at=0
 
 while :; do
   if [ -n "$app_pid" ] && ! app_alive; then parent_gone; fi
   if [ "$SECONDS" -ge "$max_seconds" ]; then
     echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) for the next check."
     exit 0
+  fi
+  if [ $((SECONDS - refreshed_at)) -ge "$REFRESH_SECONDS" ]; then
+    refreshed_at=$SECONDS
+    refresh_listener "$((max_seconds - SECONDS))"
   fi
 
   started=$SECONDS
