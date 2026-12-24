@@ -20,6 +20,8 @@
 #    exec) to a newer installed plugin's copy, at launch and while waiting, and
 #    installs it as the stable copy; never to an older one, and never when run
 #    from anywhere else. The parent watch carries over.
+# 8. amai (DS-1981): a send that meets a 502 is sent again (1, 2, 4, 8 s apart,
+#    within 15 s), but not a send with files.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -202,4 +204,15 @@ grep -q "has ended" "$t/w.out" || fail "refresh: after switching, no exit-7 line
 for _ in $(seq 50); do pgrep -f "$stable" >/dev/null 2>&1 || break; sleep 0.1; done # a watchdog ends within 3 s
 pgrep -f "$stable" >/dev/null 2>&1 && fail "refresh: a watchdog or script outlived it"
 echo "ok: a waiting script switches to the updated plugin's copy in place and keeps its parent watch"
+
+# 8. amai sends again after a 502 (DS-1981), but not a send with files, and gives up within AMAI_RETRY_SECONDS.
+fresh "$saved"
+amai_run() { env -i PATH="$PATH" HOME="$t/home" "$@"; }
+out="$(amai_run bash "$bin/amai" send_to_mine '{"as":"c-test","to":"@me","body":"hi"}' 2>&1)" || fail "amai: a send that met a 502 wasn't sent again: $out"
+[ "$(grep -c 'POST /api/v1/send_to_mine' "$t/saved.log")" = 2 ] && printf '%s' "$out" | grep -q already_sent || fail "amai: expected two send_to_mine calls and the second answer: $out"
+amai_run bash "$bin/amai" send_message '{"as":"c-test","to":"@me","body":"hi","files":[{"name":"a.txt","text":"a"}]}' >/dev/null 2>&1 && fail "amai: a 502 on a send with files exited 0"
+[ "$(grep -c 'POST /api/v1/send_message' "$t/saved.log")" = 1 ] || fail "amai: a send with files was sent again"
+amai_run AMAI_RETRY_SECONDS=4 bash "$bin/amai" send_message '{"as":"c-test","to":"@me","body":"hi"}' >/dev/null 2>&1 && fail "amai: a send that kept meeting 502 exited 0"
+[ "$(grep -c 'POST /api/v1/send_message' "$t/saved.log")" = 4 ] || fail "amai: with 4 s allowed, expected tries at 0, 1 and 3 s (and the one before), got $(grep -c 'POST /api/v1/send_message' "$t/saved.log") calls"
+echo "ok: amai sends again after a 502, only while it's safe"
 echo "hooks: ok"
