@@ -36,7 +36,9 @@
 # server from its old names (at-mention until 2026-12-13, atmention before
 # that) to at-mention-ai, so Claude Code says "Calling at-mention-ai". Only a
 # user-scope entry pointing at the server in ~/.config/amai/env moves, copied
-# as it is (claude mcp add-json); allow rules in
+# as it is (claude mcp add-json), except that an entry holding its own copy of
+# the key (a saved Authorization header) is moved to `amai mcp-headers`, so
+# the key is never on a command line; allow rules in
 # ~/.claude/settings.json are renamed, deny and ask rules copied (the old ones
 # stay). `check` says none, skip, safe or ask; `apply` moves only the safe
 # case (nothing else names the old tools); `apply-asked` (the default) is for
@@ -56,10 +58,10 @@
 
 set -u
 # amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
-# amai-plugin-version: 0.4.70 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.71 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
@@ -230,6 +232,35 @@ const readText = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { ret
 const readJson = (f) => { const t = readText(f); if (t === null) return null; try { return JSON.parse(t); } catch { return undefined; } };
 // A name under an old prefix: mcp__at-mention, mcp__at-mention__x (never mcp__at-mention-ai…).
 const OLD_TOOL = /mcp__(?:at-mention|atmention)(?=__|[^\w-]|$)/;
+// An old entry that holds its own copy of the key (a saved Authorization header, from older installers) is
+// added under the new name reading the key through `amai mcp-headers` instead, as `amai mcp-helper` would
+// leave it: `claude mcp add-json` takes the entry on its command line, which other users of this computer
+// can read while it runs. Run through a shell by Claude Code: an absolute path, single-quoted.
+const amaiPath = path.join(state, "bin", "amai");
+const helper = `bash '${amaiPath}' mcp-headers`;
+// Only when it gives exactly the header the old entry holds: the moved server then connects with the same
+// key, so the move can't swap or drop a working connection.
+function helperWorks(want) {
+  try {
+    if (amaiPath.includes("'") || !/^# amai-mcp-headers: /m.test(fs.readFileSync(amaiPath, "utf8"))) return false;
+    const out = cp.execFileSync("bash", [amaiPath, "mcp-headers"], { env: { ...process.env, CLAUDE_CODE_MCP_SERVER_URL: url }, timeout: 5000, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" });
+    const h = JSON.parse(out);
+    return typeof h.Authorization === "string" && /^Bearer \S+$/.test(h.Authorization) && h.Authorization === want;
+  } catch { return false; }
+}
+// What goes on the command line for this entry: { next }, or { why } when its key can't be kept off it.
+function withoutKey(e) {
+  const names = Object.keys((e && e.headers) || {});
+  if (!names.some((n) => n.toLowerCase() === "authorization")) return { next: e };
+  const fix = `install @ai again to move it (tell Claude Code "follow ${ownUrl}/install.md")`;
+  if (names.length !== 1 || !/^Bearer \S+$/.test(String(e.headers[names[0]]))) return { why: `the old entry holds a key among other headers, which a move would show on a command line; ${fix}` };
+  if (!helperWorks(String(e.headers[names[0]]))) return { why: `the old entry holds its own copy of the @ai key, not the one saved in ~/.config/amai/env, and a move would show it on a command line; ${fix}` };
+  const next = { ...e, headersHelper: helper };
+  delete next.headers;
+  return { next };
+}
+// The same entry, whatever order Claude Code saved its fields in.
+const same = (a, b) => { const flat = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]])); return flat(a) === flat(b); };
 const ruleOf = (name, r) => typeof r === "string" && (r === `mcp__${name}` || r.startsWith(`mcp__${name}__`) || r.startsWith(`mcp__${name}(`));
 const renamed = (name, r) => `mcp__${NEW}${r.slice(`mcp__${name}`.length)}`;
 
@@ -245,6 +276,8 @@ function facts() {
   if (user[NEW] && !ours(user[NEW])) return { status: "skip", why: `an ${NEW} server that isn't this one is already there`, fp };
   const projects = (cj && cj.projects) || {};
   if (Object.values(projects).some((p) => p && p.mcpServers && p.mcpServers[NEW])) return { status: "skip", why: `a project already has its own ${NEW} server`, fp };
+  const add = user[NEW] ? {} : withoutKey(user[moving[0]]);
+  if (add.why) return { status: "skip", why: add.why, fp };
   // Anything else under the old names stays as it is: a move then needs the person's yes.
   const why = [];
   if (oldUser.length > moving.length) why.push("another old-named server points elsewhere");
@@ -284,7 +317,7 @@ function facts() {
     }
   }
   if (named.length) why.push(`${named.length > 2 ? `${named.slice(0, 2).join(", ")} and ${named.length - 2} more` : named.join(" and ")} ${named.length === 1 ? "names" : "name"} the old tools (their deny and ask rules get copied to your own settings under the new name; their allow rules stay on the old name)`);
-  return { status: why.length ? "ask" : "safe", why: why.join("; "), moving, fp, carry };
+  return { status: why.length ? "ask" : "safe", why: why.join("; "), moving, fp, carry, next: add.next };
 }
 
 function claude(args, input) {
@@ -366,12 +399,15 @@ try {
   const cj = JSON.parse(fs.readFileSync(claudeJson, "utf8"));
   const from = f.moving[0];
   if (!cj.mcpServers[NEW]) {
-    // The old entry itself, as it is: no key of ours goes in. (On the command line: Claude Code
-    // refuses add-json's stdin inside a session, so its permission prompt always shows the server.)
-    claude(["mcp", "add-json", "--scope", "user", NEW, JSON.stringify(cj.mcpServers[from])]);
+    // The old entry as it is, or reading its key through amai mcp-headers when it held a copy (withoutKey):
+    // no key goes in. (On the command line: Claude Code refuses add-json's stdin inside a session, so its
+    // permission prompt always shows the server.)
+    const next = withoutKey(cj.mcpServers[from]).next;
+    if (!next || !same(next, f.next)) { console.log(`amai: ${from} changed meanwhile; it stays.`); process.exit(1); }
+    claude(["mcp", "add-json", "--scope", "user", NEW, JSON.stringify(next)]);
     touch();
     const after = readJson(claudeJson);
-    if (!after || !after.mcpServers || JSON.stringify(after.mcpServers[NEW]) !== JSON.stringify(cj.mcpServers[from])) {
+    if (!after || !after.mcpServers || !same(after.mcpServers[NEW], next)) {
       console.log(`amai: Claude Code didn't add ${NEW} as it was; ${from} stays.`); process.exit(1);
     }
   }
