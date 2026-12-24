@@ -2,12 +2,13 @@
 Authorization) to argv[2], answers join with a handle and one offered script
 (amai-extra.sh), and serves that script; count_queued says one message is queued, except for the handles c-json403
 and c-reason403 (@ai's own JSON 403), c-html403 (a proxy's HTML 403) and c-hold (holds 3 s, then none queued, so a
-wait goes on). Listens on 127.0.0.1 or ::1 (argv[3])
+wait goes on); send_to_mine answers 502 once, then 200, and send_message always 502. Listens on 127.0.0.1 or ::1 (argv[3])
 at the port in argv[1]."""
 import hashlib, http.server, json, socket, sys, time
 
 port, log, host = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 EXTRA = b"#!/usr/bin/env bash\necho extra\n"
+sends = 0
 
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -19,7 +20,13 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         self.note(); self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if self.path == "/api/v1/join":
+        if self.path == "/api/v1/send_to_mine":
+            # DS-1981: the first send meets a 502 (stored, answer lost); the repeat is answered.
+            global sends; sends += 1
+            if sends == 1: self.send(502, b"")
+            else: self.send(200, b'{"id":"m1","already_sent":true}')
+        elif self.path == "/api/v1/send_message": self.send(502, b"")
+        elif self.path == "/api/v1/join":
             sha = hashlib.sha256(EXTRA).hexdigest()
             self.send(200, json.dumps({"handle": "c-test", "queued": 0, "scripts": f"amai-extra.sh:{sha}"}).encode())
         else:

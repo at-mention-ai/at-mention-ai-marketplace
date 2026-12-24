@@ -56,7 +56,7 @@
 
 set -u
 # amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
-# amai-plugin-version: 0.4.67 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.68 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'
@@ -503,11 +503,28 @@ if [ "$op" = protected ]; then
 fi
 
 escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
-response="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-  curl -sS --config - --max-time "${AMAI_TIMEOUT:-100}" -X POST -H 'Content-Type: application/json' \
-    --data-binary "$body" -w '\n%{http_code}' "$base/api/v1/$op" 2>&1)"
-status="${response##*$'\n'}"
-answer="${response%$'\n'*}"
+post() {
+  response="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
+    curl -sS --config - --max-time "${AMAI_TIMEOUT:-100}" -X POST -H 'Content-Type: application/json' \
+      --data-binary "$body" -w '\n%{http_code}' "$base/api/v1/$op" 2>&1)"
+  status="${response##*$'\n'}"
+  answer="${response%$'\n'*}"
+}
+post
+# A send that met a gateway error (502, 503, 504) or no answer may still have
+# been stored (DS-1981): it's sent again after 1, 2, 4 and 8 s, never past 15 s
+# in all. Safe to repeat: the server answers the same send within 10 minutes
+# with the first one (already_sent) instead of delivering it twice. Not a send
+# with files: the server doesn't recognise those.
+case "$op:$body" in
+  *'"files"'*) ;;
+  send_to_mine:*|send_message:*)
+    for gap in 1 2 4 8; do
+      case "$status" in 502|503|504|000|'') ;; *) break ;; esac
+      [ $((SECONDS + gap)) -le "${AMAI_RETRY_SECONDS:-15}" ] || break
+      sleep "$gap"; post
+    done ;;
+esac
 case "$status" in
   2??) printf '%s\n' "$answer"; exit 0 ;;
   404)
