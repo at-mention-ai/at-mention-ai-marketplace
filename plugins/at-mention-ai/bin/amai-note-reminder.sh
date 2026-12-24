@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# amai-session-stop.sh: the @ai plugin's Stop hook. Reminds a conversation
-# that holds an agent to save the agent's note.
+# amai-note-reminder.sh: the @ai plugin's note reminder. Reminds a
+# conversation that holds an agent to save the agent's note.
 #
-# Claude Code runs it each time the session finishes answering, with the
-# hook's JSON on stdin (session_id, stop_hook_active). When this
-# conversation has held an agent for at least 4 hours and the agent's note
-# hasn't been saved in the last 4 hours (or ever), it answers
-# {"decision":"block","reason":…} once, so the model saves the note (or says
-# there's nothing new) before it stops. At most one reminder every 4 hours per
-# conversation; it asks the server at most once an hour; never while
-# answering a reminder (stop_hook_active).
+# Claude Code runs it on two hooks, with the hook's JSON on stdin
+# (session_id, hook_event_name): UserPromptSubmit (each time the person
+# writes) and PostToolUse after check_messages (so a chat that mostly runs on
+# wakes, with no one writing, is reminded too). When this conversation has
+# held an agent for at least 4 hours and the agent's note hasn't been saved in
+# the last 4 hours (or ever), it answers with
+# {"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}: context
+# only the model reads, so it saves the note (or finds nothing new) and the
+# person sees no warning. It never blocks anything. Both hooks share one
+# throttle: at most one reminder every 4 hours per conversation, and it asks
+# the server at most once an hour.
 #
 # Never in the first 4 hours a conversation holds an agent: a chat
-# that just took on a new agent has nothing to save yet, and Claude Code
-# shows a block as "Stop hook reported a problem". The first Stop that sees
-# it holding @X writes "X <epoch>" to <session_id>.held; a different agent
-# (or none) starts that over.
+# that just took on a new agent has nothing to save yet. The first run that
+# sees it holding @X writes "X <epoch>" to <session_id>.held; a different
+# agent (or none) starts that over.
 #
 # Silent when the conversation hasn't joined (no handle file), holds no
 # agent, AMAI_NOTE_REMINDER=0, or the server can't be reached in time.
@@ -24,7 +26,8 @@
 set -u
 input="$(cat 2>/dev/null || true)"
 flat="$(printf '%s' "$input" | tr -d '\n')"
-printf '%s' "$flat" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*true' && exit 0
+event="$(printf '%s' "$flat" | sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' | head -n 1)"
+case "$event" in UserPromptSubmit|PostToolUse) ;; *) exit 0 ;; esac
 session_id="$(printf '%s' "$flat" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
 [ -n "$session_id" ] || exit 0
 config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
@@ -99,6 +102,6 @@ if [ -n "$saved" ]; then
 fi
 
 later 14400
-reason="@ai: this conversation holds @$agent. If anything from this work is worth keeping, save it in @$agent's note now: save_agent { name: \"$agent\", body, version } with the whole note rewritten (take_on_agent { name: \"$agent\" } first if you don't have the note and its version). If there's nothing new since the last save, stop without saving."
-printf '{"decision":"block","reason":"%s"}\n' "$(printf '%s' "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+reason="@ai: this conversation holds @$agent. If anything from this work is worth keeping, save it in @$agent's note as well as carrying on with what you're doing: save_agent { name: \"$agent\", body, version } with the whole note rewritten (take_on_agent { name: \"$agent\" } first if you don't have the note and its version). If there's nothing new since the last save, there's nothing to save."
+printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$event" "$(printf '%s' "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 exit 0

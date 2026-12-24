@@ -6,7 +6,7 @@
 # The saved key and offered scripts:
 # 1. The key saved in ~/.config/amai/env goes only to the URL saved with it:
 #    an AMAI_URL from the environment naming another server gets no key, and
-#    nothing is installed from it (SessionStart, SessionEnd, Stop).
+#    nothing is installed from it (SessionStart, SessionEnd, the note reminder).
 # 2. AMAI_URL and AMAI_API_KEY both from the environment still join.
 # 3. Scripts the server offers come only over HTTPS or from 127.0.0.1/localhost.
 # 4. amai-wait.sh: an env file it can't read, or a server it never
@@ -22,6 +22,10 @@
 #    from anywhere else. The parent watch carries over.
 # 8. amai: a send that meets a 502 is sent again (1, 2, 4, 8 s apart,
 #    within 15 s), but not a send with files.
+# 9. The note reminder: context for the model (additionalContext, never a
+#    block) from UserPromptSubmit or PostToolUse, not in the first 4 hours of
+#    holding an agent, at most once every 4 hours across both hooks, and
+#    silent when off, not joined, holding no agent or the server is down.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -63,8 +67,8 @@ grep -q 'GET /amai-extra.sh' "$t/other.log" && fail "SessionStart installed a sc
 printf '%s' "$out" | grep -q "isn't the server" || fail "SessionStart didn't say why it didn't join: $out"
 printf 'c-test\n' > "$t/home/.config/amai/conversations/s1"
 run amai-session-end.sh '{"session_id":"s1"}' AMAI_URL="$other"; sleep 1
-run amai-session-stop.sh '{"session_id":"s1"}' AMAI_URL="$other"
-grep -q savedkey "$t/other.log" && fail "SessionEnd or Stop sent the saved key to an AMAI_URL from the environment"
+run amai-note-reminder.sh '{"session_id":"s1","hook_event_name":"UserPromptSubmit"}' AMAI_URL="$other"
+grep -q savedkey "$t/other.log" && fail "SessionEnd or the note reminder sent the saved key to an AMAI_URL from the environment"
 echo "ok: the saved key stays with its server"
 
 # 1b. The same URL with a trailing slash still counts as the saved one.
@@ -141,8 +145,8 @@ echo "ok: the wait script stops when the app that started it ends"
 : > "$t/saved.log"; rm -f "$t/d.pid"
 env -i PATH="$PATH" HOME="$t/home" python3 -c '
 import os, sys, time
+p = os.getpid()  # before the fork: the parent may exit before the child first looks
 if os.fork(): os._exit(0)
-p = os.getppid()
 while os.getppid() == p: time.sleep(0.05)
 os.execvp("bash", ["bash", "-c", sys.argv[1]])' "echo \$\$ > '$t/d.pid'; exec bash '$bin/amai-wait.sh' c-hold > '$t/d.out' 2>&1"
 for _ in $(seq 50); do [ -s "$t/d.pid" ] && break; sleep 0.1; done
@@ -215,4 +219,42 @@ amai_run bash "$bin/amai" send_message '{"as":"c-test","to":"@me","body":"hi","f
 amai_run AMAI_RETRY_SECONDS=4 bash "$bin/amai" send_message '{"as":"c-test","to":"@me","body":"hi"}' >/dev/null 2>&1 && fail "amai: a send that kept meeting 502 exited 0"
 [ "$(grep -c 'POST /api/v1/send_message' "$t/saved.log")" = 4 ] || fail "amai: with 4 s allowed, expected tries at 0, 1 and 3 s (and the one before), got $(grep -c 'POST /api/v1/send_message' "$t/saved.log") calls"
 echo "ok: amai sends again after a 502, only while it's safe"
+
+# 9. The note reminder.
+fresh "$saved"
+conv="$t/home/.config/amai/conversations"
+printf 'c-agent\n' > "$conv/s2"
+prompt='{"session_id":"s2","hook_event_name":"UserPromptSubmit","prompt":"hi"}'
+posttool='{"session_id":"s2","hook_event_name":"PostToolUse","tool_name":"mcp__at-mention-ai__check_messages","tool_response":"{}"}'
+remind() { run amai-note-reminder.sh "$1" "${@:2}"; }
+backdate() { printf 'planner %s\n' "$(( $(date +%s) - 5 * 3600 ))" > "$conv/s2.held"; rm -f "$conv/s2.note"; }
+out="$(remind "$prompt")"; [ -z "$out" ] || fail "reminder: spoke in the first 4 hours of holding an agent: $out"
+read -r a _ < "$conv/s2.held"; [ "$a" = planner ] || fail "reminder: didn't note when it started holding @planner"
+out="$(remind "$prompt")"; [ -z "$out" ] && [ "$(grep -c 'POST /api/v1/me' "$t/saved.log")" = 1 ] || fail "reminder: asked the server again within the hour: $out"
+backdate
+out="$(remind "$prompt")"
+printf '%s' "$out" | python3 -c '
+import json, sys
+o = json.load(sys.stdin)
+assert set(o) == {"hookSpecificOutput"}, o
+h = o["hookSpecificOutput"]
+assert h["hookEventName"] == "UserPromptSubmit" and "save_agent" in h["additionalContext"] and "@planner" in h["additionalContext"], h' \
+  || fail "reminder: no UserPromptSubmit additionalContext after 4 hours: $out"
+printf '%s' "$out" | grep -q '"decision"' && fail "reminder: still blocks: $out"
+out="$(remind "$posttool")"; [ -z "$out" ] || fail "reminder: reminded twice within 4 hours: $out"
+rm -f "$conv/s2.note"
+out="$(remind "$posttool")"
+printf '%s' "$out" | python3 -c '
+import json, sys
+h = json.load(sys.stdin)["hookSpecificOutput"]
+assert h["hookEventName"] == "PostToolUse" and "save_agent" in h["additionalContext"], h' \
+  || fail "reminder: no PostToolUse additionalContext after check_messages: $out"
+backdate; out="$(remind "$prompt" AMAI_NOTE_REMINDER=0)"; [ -z "$out" ] || fail "reminder: AMAI_NOTE_REMINDER=0 didn't silence it: $out"
+backdate; out="$(remind '{"session_id":"s2","hook_event_name":"Stop"}')"; [ -z "$out" ] || fail "reminder: spoke on Stop: $out"
+backdate; out="$(remind '{"session_id":"s9","hook_event_name":"UserPromptSubmit"}')"; [ -z "$out" ] || fail "reminder: spoke in a chat that hasn't joined: $out"
+printf 'c-test\n' > "$conv/s3"
+out="$(remind '{"session_id":"s3","hook_event_name":"UserPromptSubmit"}')"; [ -z "$out" ] || fail "reminder: spoke in a chat that holds no agent: $out"
+fresh "$closed"; printf 'c-agent\n' > "$conv/s2"; backdate
+out="$(remind "$prompt")"; [ -z "$out" ] || fail "reminder: spoke with the server down: $out"
+echo "ok: the note reminder is context for the model, on its 4-hour rhythm, never a block"
 echo "hooks: ok"
