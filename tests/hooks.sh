@@ -11,6 +11,8 @@
 # 3. Scripts the server offers come only over HTTPS or from 127.0.0.1/localhost.
 # 4. amai-wait.sh (DS-1932): an env file it can't read, or a server it never
 #    reaches, ends it with exit 8 and a clear line; a queued message, exit 0.
+# 5. amai-wait.sh: @ai's own 403 (a JSON body) gives the server's message and
+#    exit 4; any other 403 (a proxy's HTML page) gives the proxy line, exit 5.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -80,7 +82,7 @@ grep -q 'GET /amai-extra.sh' "$t/v6.log" && fail "a script was fetched over plai
 echo "ok: offered scripts only over https or from this computer"
 
 # 4. The wait script.
-wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" c-test; }
+wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" "${WAIT_HANDLE:-c-test}"; }
 fresh "$saved"
 out="$(wait_run)"; code=$?
 [ $code = 0 ] && printf '%s' "$out" | grep -q 'new message' || fail "wait: a queued message didn't end it with exit 0 ($code): $out"
@@ -97,4 +99,18 @@ SECONDS=0; out="$(wait_run AMAI_WAIT_CONNECT_SECONDS=3)"; code=$?
 [ $code = 8 ] && printf '%s' "$out" | grep -q "couldn't reach" || fail "wait: an unreachable server didn't give exit 8 ($code): $out"
 [ "$SECONDS" -le 10 ] || fail "wait: took ${SECONDS}s to give up on an unreachable server"
 echo "ok: the wait script stops at once when it can't read its settings or reach the server"
+# @ai's own 403 (JSON) is its refusal, said as the server put it: exit 4.
+# Any other 403 (a proxy's HTML page) is the proxy: exit 5.
+fresh "$saved"
+for path in "$PATH" "$(dirname "$(command -v curl)"):/usr/bin:/bin"; do # with jq if installed, then without
+  [ "$path" != "$PATH" ] && PATH="$path" command -v jq >/dev/null && continue
+  out="$(WAIT_HANDLE=c-json403 PATH="$path" wait_run)"; code=$?
+  [ $code = 4 ] && printf '%s' "$out" | grep -q "another chat's handle" || fail "wait: @ai's JSON 403 didn't give its message and exit 4 ($code): $out"
+  printf '%s' "$out" | grep -q proxy && fail "wait: @ai's JSON 403 was called a proxy: $out"
+  out="$(WAIT_HANDLE=c-reason403 PATH="$path" wait_run)"; code=$?
+  [ $code = 4 ] && printf '%s' "$out" | grep -q "not_yours" || fail "wait: @ai's JSON 403 with only a reason didn't name it and exit 4 ($code): $out"
+  out="$(WAIT_HANDLE=c-html403 PATH="$path" wait_run)"; code=$?
+  [ $code = 5 ] && printf '%s' "$out" | grep -q "proxy" || fail "wait: an HTML 403 didn't give the proxy line and exit 5 ($code): $out"
+done
+echo "ok: @ai's own 403 is said as @ai's refusal; any other 403 is a proxy"
 echo "hooks: ok"

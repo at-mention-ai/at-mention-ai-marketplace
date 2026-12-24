@@ -1,6 +1,7 @@
 """A fake @ai server for tests/hooks.sh: logs each request (method, path,
 Authorization) to argv[2], answers join with a handle and one offered script
-(amai-extra.sh), and serves that script; count_queued says one message is queued. Listens on 127.0.0.1 or ::1 (argv[3])
+(amai-extra.sh), and serves that script; count_queued says one message is queued, except for the handles c-json403
+and c-reason403 (@ai's own JSON 403) and c-html403 (a proxy's HTML 403). Listens on 127.0.0.1 or ::1 (argv[3])
 at the port in argv[1]."""
 import hashlib, http.server, json, socket, sys
 
@@ -25,6 +26,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.note()
         if self.path == "/amai-extra.sh": self.send(200, EXTRA, "text/plain")
+        elif self.path.startswith("/api/v1/count_queued?as=c-json403"):
+            self.send(403, json.dumps({"error": "forbidden", "reason": "not_yours", "message": "c-json403 is another chat's handle, so this chat can't act as it."}).encode())
+        elif self.path.startswith("/api/v1/count_queued?as=c-reason403"):
+            self.send(403, b'{"error":"forbidden","reason":"not_yours"}')
+        elif self.path.startswith("/api/v1/count_queued?as=c-html403"):
+            self.send(403, b"<html><body><h1>403 Forbidden</h1></body></html>", "text/html")
         elif self.path.startswith("/api/v1/count_queued"): self.send(200, b'{"queued": 1}')
         else: self.send(404, b"")
 
