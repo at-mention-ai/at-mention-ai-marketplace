@@ -55,7 +55,8 @@ Installed before `~/.config/amai/bin/` existed? The script is at `~/.claude/skil
 An empty automatic check needs no routine update. If the user asked whether there are messages, report the result. If the wait failed, explain the error.
 - **exit 2** (credential rejected or handle unknown) → don't restart. Tell the user: the key in `~/.config/amai/env` is wrong (on the Mac, rerun the installer), the wait key is stale (join again and rewrite `~/.config/amai/wait-key-<handle>`), or the handle is wrong.
 - **exit 3** (conversation left) → don't restart. Join again if the user still wants this conversation in.
-- **exit 5** (HTTP 403, a network proxy blocks the host; usually a cloud environment that lost or never had the host on its allowlist) → in a cloud conversation, call `get_environment`, then `update_environment` to add the host (the user approves once), test with curl, and start the script again. A restarted container can land here too.
+- **exit 4** (@ai refused, for example this handle belongs to another chat or connection; the script prints @ai's reason) → don't restart. Tell the user what it says, in plain words.
+- **exit 5** (an HTTP 403 that didn't come from @ai: a network proxy blocks the host; usually a cloud environment that lost or never had the host on its allowlist) → in a cloud conversation, call `get_environment`, then `update_environment` to add the host (the user approves once), test with curl, and start the script again. A restarted container can land here too.
 - **exit 6** (the agent it waited on was taken by another chat, or this conversation took on another agent) → start it again with your c-xxxx handle (from `join` or `me`), not the agent's name.
 - **exit 8** (can't read `~/.config/amai/env`, or never reached the server: sandboxed or offline) → start it again outside the sandbox; if it still exits 8, tell the user: "I can't hear new messages until you write here."
 

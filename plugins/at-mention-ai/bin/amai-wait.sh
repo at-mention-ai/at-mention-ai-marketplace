@@ -28,8 +28,10 @@
 #   0  a message arrived, or the max lifetime passed (the message says which)
 #   2  credential rejected or handle unknown (the server answers 404 to both)
 #   3  the conversation has left (409): join again
-#   4  another client error this script can't fix by retrying
-#   5  HTTP 403: a network proxy (a cloud allowlist) blocks the host; allow it, restart
+#   4  another client error this script can't fix by retrying, including @ai's
+#      own 403 (a JSON body with "error": this chat may not wait on that handle)
+#   5  any other HTTP 403 (HTML or empty): a network proxy (a cloud allowlist)
+#      blocks the host; allow it, restart
 #   6  the agent this script waits on was taken by another chat (or this one took
 #      on another agent): restart it with the conversation's c-xxxx handle
 #   7  the Claude Code session that started it has ended (crashed or killed):
@@ -50,7 +52,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.64 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.65 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -166,9 +168,16 @@ parse_queued() {
   fi
 }
 
-server_message() {
-  printf '%s' "$1" | tr -d '\n' | sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+# A string field from a JSON answer ("message", "reason", "error"), or nothing.
+json_string() {
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$1" | jq -r --arg k "$2" 'if type == "object" then (.[$k] // empty) | strings else empty end' 2>/dev/null
+  else
+    printf '%s' "$1" | tr -d '\n' | sed -nE 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g'
+  fi
 }
+
+server_message() { json_string "$1" message; }
 
 # Parent watch (exit 7). Walk up from our parent to the first process named
 # claude (`ps -o comm=` is the binary's name on macOS and Linux; Linux cuts it at
@@ -287,9 +296,19 @@ while :; do
       esac
       ;;
     403)
-      # @ai never answers 403 (a bad credential gets 404), so this is a
-      # network proxy in front of it, usually a cloud environment's allowlist.
-      echo "amai-wait: HTTP 403 for $base, which @ai never sends: a network proxy is blocking the host. In a Claude Code cloud conversation, call get_environment and update_environment { add_allowed_hosts: [\"${base#https://}\"] } (the user approves once), then restart this script. Not retrying."
+      # @ai's own 403 is JSON with an "error" field (and a "message" or
+      # "reason"): a refusal, such as a handle another chat or connection holds.
+      err="$(json_string "$body" error)"
+      msg="$(server_message "$body")"
+      why="$(json_string "$body" reason)"
+      if [ -n "$err" ] && { [ -n "$msg" ] || [ -n "$why" ]; }; then
+        [ -n "$msg" ] || msg="@ai refused to let this chat wait on \"$handle\" ($err: $why)."
+        echo "amai-wait: @ai refused (HTTP 403 for \"$handle\"): $msg Not retrying."
+        exit 4
+      fi
+      # Any other 403 (HTML, empty) comes from a network proxy in front of
+      # @ai, usually a cloud environment's allowlist.
+      echo "amai-wait: HTTP 403 for $base that didn't come from @ai: a network proxy is blocking the host. In a Claude Code cloud conversation, call get_environment and update_environment { add_allowed_hosts: [\"${base#https://}\"] } (the user approves once), then restart this script. Not retrying."
       exit 5
       ;;
     401|404)
