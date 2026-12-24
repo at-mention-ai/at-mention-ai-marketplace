@@ -300,6 +300,13 @@ if command -v node >/dev/null; then
   out="$(rename apply)"
   [ -s "$t/claude.log" ] && fail "rename-mcp: ran claude mcp for an entry whose key it can't move safely: $(sed 's/savedkey/<key>/g' "$t/claude.log")"
   server at-mention | grep -q '"headers"' || fail "rename-mcp: the entry it left alone changed"
+  # A saved key that isn't the one in ~/.config/amai/env: not moved (the move would change which key connects).
+  fresh "$saved"; mkdir -p "$t/home/.config/amai/bin"; cp "$bin/amai" "$t/home/.config/amai/bin/amai"; old_entry
+  printf 'AMAI_URL=%s\nAMAI_API_KEY=otherkey\n' "$saved" > "$t/home/.config/amai/env"
+  out="$(rename check)"; case "$out" in "skip "*) ;; *) fail "rename-mcp: check didn't skip an entry whose key differs from the saved one: $out" ;; esac
+  out="$(rename apply)"
+  [ -s "$t/claude.log" ] && fail "rename-mcp: ran claude mcp for an entry whose key differs from the saved one: $(sed 's/savedkey/<key>/g' "$t/claude.log")"
+  server at-mention | grep -q '"headers"' || fail "rename-mcp: the entry with a different key changed"
   # An old-named server with no key of its own moves as it is.
   fresh "$saved"; mkdir -p "$t/home/.claude"; : > "$t/claude.log"
   printf '{"mcpServers":{"at-mention":{"type":"http","url":"%s/api/mcp","headersHelper":"bash x mcp-headers"}}}\n' "$saved" > "$t/home/.claude/.claude.json"

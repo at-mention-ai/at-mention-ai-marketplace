@@ -238,12 +238,14 @@ const OLD_TOOL = /mcp__(?:at-mention|atmention)(?=__|[^\w-]|$)/;
 // can read while it runs. Run through a shell by Claude Code: an absolute path, single-quoted.
 const amaiPath = path.join(state, "bin", "amai");
 const helper = `bash '${amaiPath}' mcp-headers`;
-function helperWorks() {
+// Only when it gives exactly the header the old entry holds: the moved server then connects with the same
+// key, so the move can't swap or drop a working connection.
+function helperWorks(want) {
   try {
     if (amaiPath.includes("'") || !/^# amai-mcp-headers: /m.test(fs.readFileSync(amaiPath, "utf8"))) return false;
     const out = cp.execFileSync("bash", [amaiPath, "mcp-headers"], { env: { ...process.env, CLAUDE_CODE_MCP_SERVER_URL: url }, timeout: 5000, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" });
     const h = JSON.parse(out);
-    return typeof h.Authorization === "string" && /^Bearer \S+$/.test(h.Authorization);
+    return typeof h.Authorization === "string" && /^Bearer \S+$/.test(h.Authorization) && h.Authorization === want;
   } catch { return false; }
 }
 // What goes on the command line for this entry: { next }, or { why } when its key can't be kept off it.
@@ -252,7 +254,7 @@ function withoutKey(e) {
   if (!names.some((n) => n.toLowerCase() === "authorization")) return { next: e };
   const fix = `install @ai again to move it (tell Claude Code "follow ${ownUrl}/install.md")`;
   if (names.length !== 1 || !/^Bearer \S+$/.test(String(e.headers[names[0]]))) return { why: `the old entry holds a key among other headers, which a move would show on a command line; ${fix}` };
-  if (!helperWorks()) return { why: `the old entry holds its own copy of the @ai key, which a move would show on a command line; ${fix}` };
+  if (!helperWorks(String(e.headers[names[0]]))) return { why: `the old entry holds its own copy of the @ai key, not the one saved in ~/.config/amai/env, and a move would show it on a command line; ${fix}` };
   const next = { ...e, headersHelper: helper };
   delete next.headers;
   return { next };
