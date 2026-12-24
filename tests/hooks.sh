@@ -181,11 +181,13 @@ echo "ok: the stable wait script moves to a newer installed plugin's copy at lau
 # While waiting, under a watched app: the plugin is updated mid-wait; it switches in place (same pid, no exit), keeps
 # polling, and still stops with exit 7 when the app ends.
 rm -rf "$t/home/.claude"; as_version 0.0.1 "$stable"; : > "$t/saved.log"; rm -f "$t/w.out" "$t/w.code" "$t/w.pid"
-env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_REFRESH_SECONDS=1 python3 -c 'import subprocess, sys; subprocess.run(["bash", "-c", sys.argv[1]])' \
-  "echo \$\$ > '$t/w.pid'; exec bash '$stable' c-hold > '$t/w.out' 2>&1; echo \$? > '$t/w.code'" </dev/null >/dev/null 2>&1 & app=$!; pids="$pids $app"
+# The shell that started it exits first, so the script's parent is PID 1 by the time it switches: the watch must carry over.
+env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_REFRESH_SECONDS=1 python3 -c 'import subprocess, sys, time; subprocess.run(["bash", "-c", sys.argv[1]]); time.sleep(600)' \
+  "bash '$stable' c-hold > '$t/w.out' 2>&1 & echo \$! > '$t/w.pid'; sleep 1" </dev/null >/dev/null 2>&1 & app=$!; pids="$pids $app"
 for _ in $(seq 50); do grep -q 'count_queued?as=c-hold' "$t/saved.log" && break; sleep 0.1; done
 grep -q 'count_queued?as=c-hold' "$t/saved.log" || fail "refresh: the waiting script never polled"
 wpid="$(cat "$t/w.pid")"; pids="$pids $wpid"
+sleep 1.5 # the starting shell has exited
 install_plugin 9.9.9
 for _ in $(seq 100); do grep -q 'this is 9.9.9' "$t/w.out" && break; sleep 0.1; done
 grep -q 'this is 9.9.9' "$t/w.out" || fail "refresh: a waiting script didn't switch to the updated plugin's copy: $(cat "$t/w.out")"

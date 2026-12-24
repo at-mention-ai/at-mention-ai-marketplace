@@ -138,8 +138,13 @@ EOF
     tmp="$(mktemp "$stable_dir/.amai-wait.sh.XXXXXX" 2>/dev/null)" &&
       if cp "$best" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$stable" 2>/dev/null; then best="$stable"; else rm -f "$tmp" 2>/dev/null; fi
   fi
+  [ -r "$best" ] || return 0
   stop_watchdog
+  # Carried over: the lifetime left, the app being watched (the new copy can't find it again once the shell that
+  # started this script has exited), and whether a poll ever reached the server (so an outage stays retried).
   [ -n "${1:-}" ] && export AMAI_WAIT_MAX_SECONDS="$1"
+  if [ -n "${app_pid:-}" ]; then export AMAI_WAIT_APP_PID="$app_pid" AMAI_WAIT_APP_NAME="$app_name" AMAI_WAIT_APP_START="$app_start"; fi
+  [ -n "${reached:-}" ] && export AMAI_WAIT_REACHED=1
   shopt -s execfail
   exec bash "$best" "$handle"
   refresh_on=0   # couldn't start it: carry on as this version
@@ -283,7 +288,13 @@ kill_tree() {
 }
 
 app_pid=""; app_name=""; app_start=""
-if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
+# Switched to from an older copy (see "Staying current"): watch the app it watched.
+carried_pid="${AMAI_WAIT_APP_PID:-}"; carried_name="${AMAI_WAIT_APP_NAME:-}"; carried_start="${AMAI_WAIT_APP_START:-}"
+unset AMAI_WAIT_APP_PID AMAI_WAIT_APP_NAME AMAI_WAIT_APP_START
+case "$carried_pid" in ''|*[!0-9]*) carried_pid="" ;; esac
+if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && [ -n "$carried_pid" ]; then
+  app_pid="$carried_pid"; app_name="$carried_name"; app_start="$carried_start"
+elif [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
   app="$(find_app)" || app=""
   if [ -n "$app" ]; then
     app_pid="${app%% *}"; app_name="${app#* }"
@@ -338,7 +349,8 @@ fi
 
 backoff=$BACKOFF_START
 last_error=""
-reached=""   # set once any poll gets an HTTP answer
+reached="${AMAI_WAIT_REACHED:-}"   # set once any poll gets an HTTP answer (carried over a switch to a newer copy)
+unset AMAI_WAIT_REACHED
 SECONDS=0
 refreshed_at=0
 
