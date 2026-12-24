@@ -7,10 +7,11 @@
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-wake.sh\"", "async": true, "asyncRewake": true, "timeout": 7200 }] }
     ],
     "PostToolUse": [
-      { "matcher": "^mcp__at-mention(-ai)?__(check_messages|message_history)$", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-protected-hook.sh\"", "timeout": 30 }] }
+      { "matcher": "^mcp__at-mention(-ai)?__(check_messages|message_history)$", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-protected-hook.sh\"", "timeout": 30 }] },
+      { "matcher": "^mcp__at-mention(-ai)?__check_messages$", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-note-reminder.sh\"", "timeout": 10 }] }
     ],
-    "Stop": [
-      { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-stop.sh\"", "timeout": 10 }] }
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-note-reminder.sh\"", "timeout": 10 }] }
     ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/amai-session-end.sh\"" }] }

@@ -38,7 +38,7 @@
 #      ended (closed, crashed or killed): nobody is listening, so the chat must
 #      stop showing as Awake
 #   8  can't run from here: ~/.config/amai/env exists but can't be read, or the
-#      server was never reached in the first AMAI_WAIT_CONNECT_SECONDS (60 s).
+#      server was never reached in the first AMAI_WAIT_CONNECT_SECONDS (15 s).
 #      Usually a sandbox (Antigravity's) or no network: run it outside the
 #      sandbox. Once a poll has reached the server, outages are retried as before.
 #   64 bad usage
@@ -58,7 +58,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.69 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.70 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -73,8 +73,8 @@ BACKOFF_MAX=60
 REFRESH_SECONDS="${AMAI_WAIT_REFRESH_SECONDS:-60}"   # how often it looks for a newer copy while waiting
 case "$REFRESH_SECONDS" in ''|*[!0-9]*) REFRESH_SECONDS=60 ;; esac
 CONNECT_TIMEOUT=20       # curl's limit on connecting (not on the held poll)
-CONNECT_GRACE="${AMAI_WAIT_CONNECT_SECONDS:-60}"   # never reached the server by then: exit 8
-case "$CONNECT_GRACE" in ''|*[!0-9]*) CONNECT_GRACE=60 ;; esac
+CONNECT_GRACE="${AMAI_WAIT_CONNECT_SECONDS:-15}"   # never reached the server by then: exit 8
+case "$CONNECT_GRACE" in ''|*[!0-9]*) CONNECT_GRACE=15 ;; esac
 
 handle="${1:-}"
 handle="${handle#@}"

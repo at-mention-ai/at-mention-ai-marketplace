@@ -2,7 +2,8 @@
 Authorization) to argv[2], answers join with a handle and one offered script
 (amai-extra.sh), and serves that script; count_queued says one message is queued, except for the handles c-json403
 and c-reason403 (@ai's own JSON 403), c-html403 (a proxy's HTML 403) and c-hold (holds 3 s, then none queued, so a
-wait goes on); send_to_mine answers 502 once, then 200, and send_message always 502. Listens on 127.0.0.1 or ::1 (argv[3])
+wait goes on); send_to_mine answers 502 once, then 200, and send_message always 502. me says the handle c-agent
+holds @planner, and list_agents says @planner's note was last saved long ago (for the note reminder). Listens on 127.0.0.1 or ::1 (argv[3])
 at the port in argv[1]."""
 import hashlib, http.server, json, socket, sys, time
 
@@ -19,8 +20,11 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
-        self.note(); self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if self.path == "/api/v1/send_to_mine":
+        self.note(); body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/api/v1/me" and b'"c-agent"' in body: self.send(200, b'{"handle":"c-agent","agent":"@planner"}')
+        elif self.path == "/api/v1/list_agents":
+            self.send(200, b'{"agents":[{"name":"@planner","memory":"note","note_saved":"2020-01-01T00:00:00.000Z"}]}')
+        elif self.path == "/api/v1/send_to_mine":
             # The first send meets a 502 (stored, answer lost); the repeat is answered.
             global sends; sends += 1
             if sends == 1: self.send(502, b"")
