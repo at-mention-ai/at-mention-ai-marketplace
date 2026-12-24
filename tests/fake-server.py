@@ -21,7 +21,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.note(); self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path == "/api/v1/send_to_mine":
-            # DS-1981: the first send meets a 502 (stored, answer lost); the repeat is answered.
+            # The first send meets a 502 (stored, answer lost); the repeat is answered.
             global sends; sends += 1
             if sends == 1: self.send(502, b"")
             else: self.send(200, b'{"id":"m1","already_sent":true}')

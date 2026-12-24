@@ -1,5 +1,5 @@
 /**
- * The @ai plugin's hooks module (DS-1909): an opt-in way to wake an open
+ * The @ai plugin's hooks module: an opt-in way to wake an open
  * Claude Code session when an @ai message arrives, with no background wait
  * script.
  *

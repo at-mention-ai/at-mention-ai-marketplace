@@ -35,7 +35,7 @@ if [ -r "$env_file" ]; then
     esac
   done < "$env_file"
 fi
-# The saved key belongs to the saved server: never send it to another one (DS-2040).
+# The saved key belongs to the saved server: never send it to another one.
 [ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
 if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
 base="${AMAI_URL:-}"; base="${base%/}"
