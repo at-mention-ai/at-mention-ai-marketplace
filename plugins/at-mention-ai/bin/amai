@@ -56,7 +56,7 @@
 
 set -u
 # amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
-# amai-plugin-version: 0.4.68 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.69 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'
@@ -512,7 +512,7 @@ post() {
 }
 post
 # A send that met a gateway error (502, 503, 504) or no answer may still have
-# been stored (DS-1981): it's sent again after 1, 2, 4 and 8 s, never past 15 s
+# been stored: it's sent again after 1, 2, 4 and 8 s, never past 15 s
 # in all. Safe to repeat: the server answers the same send within 10 minutes
 # with the first one (already_sent) instead of delivering it twice. Not a send
 # with files: the server doesn't recognise those.
