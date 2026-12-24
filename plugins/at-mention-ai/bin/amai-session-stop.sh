@@ -11,7 +11,7 @@
 # conversation; it asks the server at most once an hour; never while
 # answering a reminder (stop_hook_active).
 #
-# Never in the first 4 hours a conversation holds an agent (DS-2000): a chat
+# Never in the first 4 hours a conversation holds an agent: a chat
 # that just took on a new agent has nothing to save yet, and Claude Code
 # shows a block as "Stop hook reported a problem". The first Stop that sees
 # it holding @X writes "X <epoch>" to <session_id>.held; a different agent
@@ -53,7 +53,7 @@ if [ -r "$env_file" ]; then
     esac
   done < "$env_file"
 fi
-# The saved key belongs to the saved server: never send it to another one (DS-2040).
+# The saved key belongs to the saved server: never send it to another one.
 [ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
 if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
 [ "${AMAI_NOTE_REMINDER:-1}" = "0" ] && exit 0

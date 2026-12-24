@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # amai-protected-hook.sh: the @ai plugin's PostToolUse hook for check_messages
-# and message_history (DS-1736).
+# and message_history.
 #
 # With protected messages on, the server can't read them: a paired computer's
 # key gets each one's ciphertext (`sealed`) next to a placeholder. This hook

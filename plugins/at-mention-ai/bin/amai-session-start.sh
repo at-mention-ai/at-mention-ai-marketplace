@@ -37,7 +37,7 @@
 #      resume, compact, or an app restoring the session) rejoins with that
 #      handle, so a restart doesn't leave a duplicate; any other start joins
 #      afresh with client, cwd, branch and the session id (no title: a chat
-#      is shown by its handle and app, ADR 0147). A handle, no name, no agent: only the person's own
+#      is shown by its handle and app). A handle, no name, no agent: only the person's own
 #      conversations can reach it. A join that times out or meets a server
 #      error is tried once more (4 s, then 6 s): the server may have finished
 #      the first one, and the same session id or handle gets the same
@@ -45,7 +45,7 @@
 #   4. Exports AMAI_HANDLE to the session's shell (CLAUDE_ENV_FILE), and prints
 #      additionalContext telling the model its handle, to start the wait
 #      script, and not to join again: to work as an agent ("join as builder"),
-#      it calls take_on_agent { as, name } (a chat never has a name, ADR 0160);
+#      it calls take_on_agent { as, name } (a chat never has a name);
 #      on failure, one line saying why: the key was refused, or the server
 #      didn't answer in time (so it may have joined: the model can ask). The server's extensions
 #      may add to it (`start_context` in the join answer);
@@ -137,7 +137,7 @@ if [ -r "$env_file" ]; then
     esac
   done < "$env_file"
 fi
-# The saved key belongs to the saved server (DS-2040): an AMAI_URL from the
+# The saved key belongs to the saved server: an AMAI_URL from the
 # environment naming another server gets no key (so no join, and no scripts
 # from it), unless AMAI_API_KEY comes from the environment too.
 [ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
@@ -303,7 +303,7 @@ else
 fi
 
 # Scripts the server offers: fetched when missing or changed, kept only if the SHA-256 matches.
-# Every one comes only over HTTPS (or from this computer itself; DS-2040).
+# Every one comes only over HTTPS (or from this computer itself).
 # amai-protected (the protected-messages helper, Node) is listed only for an
 # account with protection on, and must start #!/usr/bin/env node; amai must
 # start #!/usr/bin/env bash.

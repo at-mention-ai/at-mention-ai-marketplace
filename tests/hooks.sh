@@ -3,13 +3,13 @@
 #
 #   tests/hooks.sh
 #
-# DS-2040 (audit F-04e9ddf06c, F-256afa036a, X-95a694375d):
+# The saved key and offered scripts:
 # 1. The key saved in ~/.config/amai/env goes only to the URL saved with it:
 #    an AMAI_URL from the environment naming another server gets no key, and
 #    nothing is installed from it (SessionStart, SessionEnd, Stop).
 # 2. AMAI_URL and AMAI_API_KEY both from the environment still join.
 # 3. Scripts the server offers come only over HTTPS or from 127.0.0.1/localhost.
-# 4. amai-wait.sh (DS-1932): an env file it can't read, or a server it never
+# 4. amai-wait.sh: an env file it can't read, or a server it never
 #    reaches, ends it with exit 8 and a clear line; a queued message, exit 0.
 # 5. amai-wait.sh: @ai's own 403 (a JSON body) gives the server's message and
 #    exit 4; any other 403 (a proxy's HTML page) gives the proxy line, exit 5.
@@ -20,7 +20,7 @@
 #    exec) to a newer installed plugin's copy, at launch and while waiting, and
 #    installs it as the stable copy; never to an older one, and never when run
 #    from anywhere else. The parent watch carries over.
-# 8. amai (DS-1981): a send that meets a 502 is sent again (1, 2, 4, 8 s apart,
+# 8. amai: a send that meets a 502 is sent again (1, 2, 4, 8 s apart,
 #    within 15 s), but not a send with files.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
@@ -205,7 +205,7 @@ for _ in $(seq 50); do pgrep -f "$stable" >/dev/null 2>&1 || break; sleep 0.1; d
 pgrep -f "$stable" >/dev/null 2>&1 && fail "refresh: a watchdog or script outlived it"
 echo "ok: a waiting script switches to the updated plugin's copy in place and keeps its parent watch"
 
-# 8. amai sends again after a 502 (DS-1981), but not a send with files, and gives up within AMAI_RETRY_SECONDS.
+# 8. amai sends again after a 502, but not a send with files, and gives up within AMAI_RETRY_SECONDS.
 fresh "$saved"
 amai_run() { env -i PATH="$PATH" HOME="$t/home" "$@"; }
 out="$(amai_run bash "$bin/amai" send_to_mine '{"as":"c-test","to":"@me","body":"hi"}' 2>&1)" || fail "amai: a send that met a 502 wasn't sent again: $out"
