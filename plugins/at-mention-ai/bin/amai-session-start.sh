@@ -107,6 +107,9 @@ copy_from_plugin() {
   return 0
 }
 mkdir -p "$config_dir/bin" 2>/dev/null
+# The folder holds keys (env, and the wait keys a chat writes with its file
+# tool, whose files start out readable by everyone): only this user gets in.
+chmod 700 "$config_dir" 2>/dev/null
 # Older plugins' hooks copy amai and amai-wait.sh in through <name>.new with
 # no version check: a read-only directory there makes that copy fail.
 for f in amai amai-wait.sh; do

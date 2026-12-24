@@ -17,8 +17,8 @@
 # or a chat on a computer @ai was never installed on) uses the wait key join gave
 # it instead, which can only read that conversation's queue count. The chat writes
 # it with its own file tool to ~/.config/amai/wait-key-<handle>, so the key never
-# shows on a command line, in `ps` or in shell history; this script sets that file
-# to 600 and never prints it. A Waker's key for the same chat
+# shows on a command line, in `ps` or in shell history; this script sets that
+# folder to 700 and the file to 600, and never prints it. A Waker's key for the same chat
 # (~/.config/amai/waker-key-<handle>, from amai-waker.sh) replaces the join key on
 # the server, so the newer of the two files wins. AMAI_WAIT_TOKEN in the
 # environment (the older served command) still works and wins over both files.
@@ -58,7 +58,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.70 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.71 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -191,6 +191,10 @@ base="${base%/}"
 # one wait key on the server, so the file written last holds the live one.
 if [ -z "${AMAI_WAIT_TOKEN:-}" ] && [ -z "${AMAI_API_KEY:-}" ]; then
   key_dir="${AMAI_KEY_DIR:-$HOME/.config/amai}"
+  # The chat's file tool makes the key file readable by everyone: the folder
+  # is this user's alone from here on (only the usual folder, never one named
+  # by AMAI_KEY_DIR), and the file 600 below.
+  [ -n "${AMAI_KEY_DIR:-}" ] || chmod 700 "$key_dir" 2>/dev/null
   key_file=""
   for f in "$key_dir/wait-key-$handle" "$key_dir/waker-key-$handle"; do
     [ -s "$f" ] || continue

@@ -26,6 +26,12 @@
 #    block) from UserPromptSubmit or PostToolUse, not in the first 4 hours of
 #    holding an agent, at most once every 4 hours across both hooks, and
 #    silent when off, not joined, holding no agent or the server is down.
+# 10. The wait key: ~/.config/amai is the user's alone (700) once the
+#    session-start hook or the wait script has run, and the key file 600.
+# 11. amai rename-mcp: an old-named MCP server that holds its own copy of the
+#    key (a saved Authorization header) moves to `amai mcp-headers`, so the
+#    key is never on a `claude mcp` command line; when that can't be done,
+#    it isn't moved. Needs Node.js (skipped without it).
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -257,4 +263,50 @@ out="$(remind '{"session_id":"s3","hook_event_name":"UserPromptSubmit"}')"; [ -z
 fresh "$closed"; printf 'c-agent\n' > "$conv/s2"; backdate
 out="$(remind "$prompt")"; [ -z "$out" ] || fail "reminder: spoke with the server down: $out"
 echo "ok: the note reminder is context for the model, on its 4-hour rhythm, never a block"
+
+# 10. The wait key's folder and file.
+mode_of() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+fresh "$saved"; chmod 755 "$t/home/.config/amai"
+run amai-session-start.sh "$start" >/dev/null
+[ "$(mode_of "$t/home/.config/amai")" = 700 ] || fail "wait key: SessionStart left ~/.config/amai readable by others ($(mode_of "$t/home/.config/amai"))"
+fresh "$saved"; printf 'AMAI_URL=%s\n' "$saved" > "$t/home/.config/amai/env"
+chmod 755 "$t/home/.config/amai"; printf 'waitkey\n' > "$t/home/.config/amai/wait-key-c-test"; chmod 644 "$t/home/.config/amai/wait-key-c-test"
+out="$(wait_run)"; code=$?
+[ $code = 0 ] && grep -q 'GET /api/v1/wait?.* Bearer waitkey' "$t/saved.log" || fail "wait key: the script didn't poll with the wait key ($code): $out"
+[ "$(mode_of "$t/home/.config/amai")" = 700 ] || fail "wait key: the wait script left ~/.config/amai readable by others ($(mode_of "$t/home/.config/amai"))"
+[ "$(mode_of "$t/home/.config/amai/wait-key-c-test")" = 600 ] || fail "wait key: the key file isn't 600"
+echo "ok: the wait key's folder is the user's alone"
+
+# 11. rename-mcp and a saved Authorization header.
+if command -v node >/dev/null; then
+  mkdir -p "$t/fakebin"; cp tests/fake-claude.py "$t/fakebin/claude"; chmod 755 "$t/fakebin/claude"
+  old_entry() { # the old-named server as older installers saved it: its own copy of the key
+    mkdir -p "$t/home/.claude"; : > "$t/claude.log"
+    printf '{"mcpServers":{"at-mention":{"type":"http","url":"%s/api/mcp","headers":{"Authorization":"Bearer savedkey"}}}}\n' "$saved" > "$t/home/.claude/.claude.json"
+  }
+  rename() { (cd "$t" && env -i PATH="$t/fakebin:$PATH" HOME="$t/home" CLAUDE_CONFIG_DIR="$t/home/.claude" FAKE_CLAUDE_LOG="$t/claude.log" bash "$bin/amai" rename-mcp "$1" 2>&1); }
+  server() { python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["mcpServers"].get(sys.argv[2])))' "$t/home/.claude/.claude.json" "$1"; }
+  # With the stable copy of amai in place: moved, reading its key through amai mcp-headers.
+  fresh "$saved"; mkdir -p "$t/home/.config/amai/bin"; cp "$bin/amai" "$t/home/.config/amai/bin/amai"; old_entry
+  out="$(rename check)"; [ "$out" = safe ] || fail "rename-mcp: check didn't say safe: $out"
+  out="$(rename apply)" || fail "rename-mcp: apply failed: $out"
+  grep -q savedkey "$t/claude.log" && fail "rename-mcp: the saved key was on a claude mcp command line: $(sed 's/savedkey/<key>/g' "$t/claude.log")"
+  [ "$(server at-mention)" = null ] || fail "rename-mcp: the old-named server is still there: $out"
+  server at-mention-ai | grep -q '"headersHelper": "bash .*/.config/amai/bin/amai. mcp-headers"' || fail "rename-mcp: the moved server doesn't read its key through amai mcp-headers: $(server at-mention-ai | sed 's/savedkey/<key>/g')"
+  server at-mention-ai | grep -q '"headers"' && fail "rename-mcp: the moved server still holds a copy of the key"
+  # Without it (nothing to read the key from): not moved, and nothing on a command line.
+  fresh "$saved"; old_entry
+  out="$(rename check)"; case "$out" in "skip "*) ;; *) fail "rename-mcp: check didn't skip an entry whose key it can't move safely: $out" ;; esac
+  out="$(rename apply)"
+  [ -s "$t/claude.log" ] && fail "rename-mcp: ran claude mcp for an entry whose key it can't move safely: $(sed 's/savedkey/<key>/g' "$t/claude.log")"
+  server at-mention | grep -q '"headers"' || fail "rename-mcp: the entry it left alone changed"
+  # An old-named server with no key of its own moves as it is.
+  fresh "$saved"; mkdir -p "$t/home/.claude"; : > "$t/claude.log"
+  printf '{"mcpServers":{"at-mention":{"type":"http","url":"%s/api/mcp","headersHelper":"bash x mcp-headers"}}}\n' "$saved" > "$t/home/.claude/.claude.json"
+  out="$(rename apply)" || fail "rename-mcp: apply failed for an entry with no key of its own: $out"
+  [ "$(server at-mention)" = null ] && server at-mention-ai | grep -q '"headersHelper": "bash x mcp-headers"' || fail "rename-mcp: an entry with no key of its own didn't move as it was: $out"
+  echo "ok: rename-mcp never puts the saved key on a command line"
+else
+  echo "skipped: rename-mcp (Node.js isn't installed)"
+fi
 echo "hooks: ok"
