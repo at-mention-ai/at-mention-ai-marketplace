@@ -10,7 +10,9 @@
 # 2. AMAI_URL and AMAI_API_KEY both from the environment still join.
 # 3. Scripts the server offers come only over HTTPS or from 127.0.0.1/localhost.
 # 4. amai-wait.sh: an env file it can't read, or a server it never
-#    reaches, ends it with exit 8 and a clear line; a queued message, exit 0.
+#    reaches, ends it with exit 8 and a clear line: soon when every try is
+#    refused at once (a sandbox), later when tries are slow or time out (a busy
+#    computer); a queued message, exit 0.
 # 5. amai-wait.sh: @ai's own 403 (a JSON body) gives the server's message and
 #    exit 4; any other 403 (a proxy's HTML page) gives the proxy line, exit 5.
 # 6. amai-wait.sh's parent watch: the app that started it (any app, not only
@@ -117,7 +119,21 @@ fresh "$closed"
 SECONDS=0; out="$(wait_run AMAI_WAIT_CONNECT_SECONDS=3)"; code=$?
 [ $code = 8 ] && printf '%s' "$out" | grep -q "couldn't reach" || fail "wait: an unreachable server didn't give exit 8 ($code): $out"
 [ "$SECONDS" -le 10 ] || fail "wait: took ${SECONDS}s to give up on an unreachable server"
-echo "ok: the wait script stops at once when it can't read its settings or reach the server"
+printf '%s' "$out" | grep -q "refused at once" || fail "wait: a refused connection wasn't called a sandbox's: $out"
+# Slow tries (a busy computer, a network coming back: curl times out, exit 28) aren't a sandbox: the longer budget.
+mkdir -p "$t/slowcurl"; printf '#!/bin/sh\nsleep 2\nexit 28\n' > "$t/slowcurl/curl"; chmod 755 "$t/slowcurl/curl"
+SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=8)"; code=$?
+[ $code = 8 ] && printf '%s' "$out" | grep -q "timed out or were slow" || fail "wait: slow tries didn't end with exit 8 and the slow line ($code): $out"
+[ "$SECONDS" -ge 8 ] || fail "wait: gave up on slow tries after ${SECONDS}s, before the longer budget (8 s)"
+# A refusal that itself took a while (curl 7 after 4 s, on a busy computer) gets the longer budget too.
+printf '#!/bin/sh\nsleep 4\nexit 7\n' > "$t/slowcurl/curl"
+SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=9)"; code=$?
+[ $code = 8 ] && [ "$SECONDS" -ge 9 ] || fail "wait: a slow refusal gave up after ${SECONDS}s ($code), before the longer budget (9 s): $out"
+# Name lookup failing at once (curl 6), as in a sandbox: the short budget.
+printf '#!/bin/sh\nexit 6\n' > "$t/slowcurl/curl"
+SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=60)"; code=$?
+[ $code = 8 ] && [ "$SECONDS" -le 6 ] && printf '%s' "$out" | grep -q "refused at once" || fail "wait: a failed name lookup didn't give up on the short budget (${SECONDS}s, $code): $out"
+echo "ok: the wait script stops at once when it can't read its settings or is refused at once, and gives slow tries longer"
 # @ai's own 403 (JSON) is its refusal, said as the server put it: exit 4.
 # Any other 403 (a proxy's HTML page) is the proxy: exit 5.
 fresh "$saved"

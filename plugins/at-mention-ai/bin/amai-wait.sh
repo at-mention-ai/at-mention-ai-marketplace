@@ -38,9 +38,14 @@
 #      ended (closed, crashed or killed): nobody is listening, so the chat must
 #      stop showing as Awake
 #   8  can't run from here: ~/.config/amai/env exists but can't be read, or the
-#      server was never reached in the first AMAI_WAIT_CONNECT_SECONDS (15 s).
-#      Usually a sandbox (Antigravity's) or no network: run it outside the
-#      sandbox. Once a poll has reached the server, outages are retried as before.
+#      server was never reached. A sandbox (Antigravity's) fails every try at
+#      once (the name doesn't resolve, or the connection is refused or denied:
+#      curl 5, 6 or 7 within a couple of seconds), so when every try fails that
+#      way it stops after AMAI_WAIT_CONNECT_SECONDS (15 s). If any try was slow
+#      or timed out (a busy computer, a network that's coming back), it keeps
+#      trying for AMAI_WAIT_SLOW_CONNECT_SECONDS (60 s) first. Usually a sandbox
+#      or no network: run it outside the sandbox. Once a poll has reached the
+#      server, outages are retried as before.
 #   64 bad usage
 #
 # Parent watch: at launch the script notes the app that started it: the first
@@ -58,7 +63,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.71 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.72 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -73,8 +78,12 @@ BACKOFF_MAX=60
 REFRESH_SECONDS="${AMAI_WAIT_REFRESH_SECONDS:-60}"   # how often it looks for a newer copy while waiting
 case "$REFRESH_SECONDS" in ''|*[!0-9]*) REFRESH_SECONDS=60 ;; esac
 CONNECT_TIMEOUT=20       # curl's limit on connecting (not on the held poll)
-CONNECT_GRACE="${AMAI_WAIT_CONNECT_SECONDS:-15}"   # never reached the server by then: exit 8
+CONNECT_GRACE="${AMAI_WAIT_CONNECT_SECONDS:-15}"   # never reached the server by then, every try refused at once: exit 8
 case "$CONNECT_GRACE" in ''|*[!0-9]*) CONNECT_GRACE=15 ;; esac
+SLOW_CONNECT_GRACE="${AMAI_WAIT_SLOW_CONNECT_SECONDS:-60}"   # the same, when any try was slow or timed out
+case "$SLOW_CONNECT_GRACE" in ''|*[!0-9]*) SLOW_CONNECT_GRACE=60 ;; esac
+[ "$SLOW_CONNECT_GRACE" -lt "$CONNECT_GRACE" ] && SLOW_CONNECT_GRACE=$CONNECT_GRACE
+FAST_FAIL_SECONDS=3      # a refusal that came back sooner than this is a sandbox's (or no network's), not a slow one
 
 handle="${1:-}"
 handle="${handle#@}"
@@ -355,6 +364,7 @@ backoff=$BACKOFF_START
 last_error=""
 reached="${AMAI_WAIT_REACHED:-}"   # set once any poll gets an HTTP answer (carried over a switch to a newer copy)
 unset AMAI_WAIT_REACHED
+fast_fails_only=1   # every try so far was refused at once (how a sandbox fails)
 SECONDS=0
 refreshed_at=0
 
@@ -371,6 +381,7 @@ while :; do
 
   started=$SECONDS
   response="$(poll)"
+  curl_rc=$?   # curl's own exit code (the pipeline's last command)
   tail_line="${response##*$'\n'}"
   body="${response%$'\n'*}"
   [ "$body" = "$response" ] && body=""
@@ -479,15 +490,28 @@ while :; do
   esac
 
   # Never reached the server (a sandbox or no network): stop with a clear line
-  # rather than look alive while hearing nothing.
+  # rather than look alive while hearing nothing. A sandbox refuses at once:
+  # name lookup fails (curl 6), the connection is refused or denied (7), or a
+  # proxy is (5). Anything else (a timeout, curl 28; or a refusal that took a
+  # while, on a busy computer) gets the longer budget.
   pause=$backoff
   if [ -z "$reached" ]; then
-    if [ "$SECONDS" -ge "$CONNECT_GRACE" ]; then
-      echo "amai-wait: couldn't reach $base in ${SECONDS}s. Probably sandboxed or offline: run this outside the sandbox, or check the network, then start it again."
+    case "$curl_rc" in
+      5|6|7) [ $((SECONDS - started)) -lt "$FAST_FAIL_SECONDS" ] || fast_fails_only=0 ;;
+      *) fast_fails_only=0 ;;
+    esac
+    grace=$SLOW_CONNECT_GRACE
+    [ "$fast_fails_only" = 1 ] && grace=$CONNECT_GRACE
+    if [ "$SECONDS" -ge "$grace" ]; then
+      if [ "$fast_fails_only" = 1 ]; then
+        echo "amai-wait: couldn't reach $base in ${SECONDS}s (every try was refused at once). Probably sandboxed or offline: run this outside the sandbox, or check the network, then start it again."
+      else
+        echo "amai-wait: couldn't reach $base in ${SECONDS}s (tries timed out or were slow). Probably offline or the server is down; if this runs in a sandbox, run it outside the sandbox. Check the network, then start it again."
+      fi
       exit 8
     fi
     # Don't sleep past the deadline: one last try right at it.
-    [ $((SECONDS + pause)) -gt "$CONNECT_GRACE" ] && pause=$((CONNECT_GRACE - SECONDS))
+    [ $((SECONDS + pause)) -gt "$grace" ] && pause=$((grace - SECONDS))
   fi
 
   # Network error, 429, 5xx or a garbled answer: back off 5, 10, 20, 40, 60, 60…
