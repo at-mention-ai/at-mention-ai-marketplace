@@ -37,8 +37,8 @@
 #   7  the app that started it (Claude Code, Devin, droid, a terminal...) has
 #      ended (closed, crashed or killed): nobody is listening, so the chat must
 #      stop showing as Awake
-#   8  can't run from here: ~/.config/amai/env exists but can't be read, or the
-#      server was never reached. A sandbox (Antigravity's) fails every try at
+#   8  can't run from here: ~/.config/amai/env (or its folder) exists but can't
+#      be read, or the server was never reached. A sandbox (Antigravity's) fails every try at
 #      once (the name doesn't resolve, or the connection is refused or denied:
 #      curl 5, 6 or 7 within a couple of seconds), so when every try fails that
 #      way it stops after AMAI_WAIT_CONNECT_SECONDS (15 s). If any try was slow
@@ -169,6 +169,13 @@ file_url=""; file_key=""
 # without the key and retry a network the same sandbox blocks.
 if [ -e "$env_file" ] && ! { : < "$env_file"; } 2>/dev/null; then
   echo "amai-wait: can't read $env_file (sandboxed?). Run this outside the sandbox."
+  exit 8
+fi
+# Antigravity's sandbox hides the file itself (it doesn't even exist, as far as
+# this script can tell) but not its folder, which then can't be listed.
+env_dir="$(dirname "$env_file")"
+if [ -d "$env_dir" ] && ! ls -A "$env_dir" >/dev/null 2>&1; then
+  echo "amai-wait: can't read $env_dir (sandboxed?). Run this outside the sandbox."
   exit 8
 fi
 if [ -r "$env_file" ]; then

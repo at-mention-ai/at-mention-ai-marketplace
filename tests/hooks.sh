@@ -113,6 +113,11 @@ if [ "$(id -u)" != 0 ]; then
   out="$(wait_run)"; code=$?
   chmod 600 "$t/home/.config/amai/env"
   [ $code = 8 ] && printf '%s' "$out" | grep -q "can't read" || fail "wait: an unreadable env file didn't give exit 8 ($code): $out"
+  # A sandbox that hides the env file but leaves its folder there, unlistable (Antigravity's): exit 8 at once too.
+  chmod 000 "$t/home/.config/amai"
+  SECONDS=0; out="$(wait_run)"; code=$?
+  chmod 700 "$t/home/.config/amai"
+  [ $code = 8 ] && [ "$SECONDS" -le 2 ] && printf '%s' "$out" | grep -q "can't read" || fail "wait: an unlistable config folder didn't give exit 8 at once (${SECONDS}s, $code): $out"
 fi
 closed="http://127.0.0.1:$(free_port)"
 fresh "$closed"
