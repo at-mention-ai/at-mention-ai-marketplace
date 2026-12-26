@@ -52,7 +52,7 @@
 # process above it that isn't a shell or a wrapper (sh, bash, zsh, env,
 # timeout...), so Claude Code's `claude`, Devin's `devin`, Factory's `droid`,
 # Antigravity's language server, Copilot's VS Code, or a terminal. It stops with
-# exit 7 within a few seconds of that process ending (or its PID being reused by
+# exit 7 within 5 s of that process ending (or its PID being reused by
 # another process), so a closed terminal, crash or kill stops the chat showing as
 # Awake. Without it a closed terminal left it polling for up to 12 h.
 # Started detached (nothing but shells between it and PID 1, as with a helper
@@ -63,7 +63,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.73 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.74 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -343,9 +343,9 @@ if [ -n "$app_pid" ]; then
   # only once the command in front finishes); TERM keeps its default, so stopping
   # the task still ends it at once.
   # No EXIT trap: bash 3.2 then defers TERM too. The watchdog ends by itself
-  # within 3 s of this script ending.
+  # within 5 s of this script ending.
   trap parent_gone USR1
-  # One check every 3 s (a `kill -0`, and a `ps` for the start time): no CPU to
+  # One check every 5 s (a `kill -0`, and a `ps` for the start time): no CPU to
   # speak of. Its output goes nowhere, so it never holds the background task's
   # (or a caller's $(…)) output open.
   (
@@ -359,7 +359,7 @@ if [ -n "$app_pid" ]; then
         kill -USR1 "$main_pid" 2>/dev/null
         exit 0
       fi
-      sleep 3
+      sleep 5
     done
   ) </dev/null >/dev/null 2>&1 &
   watchdog_pid=$!
