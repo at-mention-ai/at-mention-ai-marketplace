@@ -58,7 +58,7 @@
 
 set -u
 # amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
-# amai-plugin-version: 0.4.73 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.74 (the session-start hook never puts an older copy over a newer one)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
   sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'
