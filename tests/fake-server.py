@@ -10,6 +10,7 @@ import hashlib, http.server, json, socket, sys, time
 port, log, host = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 EXTRA = b"#!/usr/bin/env bash\necho extra\n"
 sends = 0
+known = set()  # hashes of listeners' own keys, as check_messages { wait_key_hash } would register them (POST /own)
 
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -29,6 +30,8 @@ class H(http.server.BaseHTTPRequestHandler):
             global sends; sends += 1
             if sends == 1: self.send(502, b"")
             else: self.send(200, b'{"id":"m1","already_sent":true}')
+        elif self.path == "/own": known.add(body.decode()); self.send(200, b"{}")
+        elif self.path == "/own-forget": known.clear(); self.send(200, b"{}")
         elif self.path == "/api/v1/send_message": self.send(502, b"")
         elif self.path == "/api/v1/join":
             sha = hashlib.sha256(EXTRA).hexdigest()
@@ -46,6 +49,10 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send(403, b"<html><body><h1>403 Forbidden</h1></body></html>", "text/html")
         elif self.path.startswith("/api/v1/count_queued?as=c-hold"):
             time.sleep(3); self.send(200, b'{"queued": 0}')
+        elif self.path.startswith("/api/v1/wait?") and self.headers.get("Authorization", "").startswith("Bearer amai_wt_"):
+            key = self.headers["Authorization"][7:]
+            if hashlib.sha256(key.encode()).hexdigest() in known: self.send(200, b'{"queued": 1}')
+            else: self.send(404, b"")
         elif self.path.startswith("/api/v1/count_queued") or self.path.startswith("/api/v1/wait?"): self.send(200, b'{"queued": 1}')
         else: self.send(404, b"")
 

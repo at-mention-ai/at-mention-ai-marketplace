@@ -30,6 +30,11 @@
 #    silent when off, not joined, holding no agent or the server is down.
 # 10. The wait key: ~/.config/amai is the user's alone (700) once the
 #    session-start hook or the wait script has run, and the key file 600.
+# 10b. own-key: the script makes the wait key itself (600 from the start, only
+#    under ~/.config/amai), prints its SHA-256 and never the key, keeps the key
+#    out of `ps`, waits for the server to learn the hash, uses the same key
+#    again, and makes a new one for another server. Without own-key, or
+#    with an API key, nothing changes.
 # 11. amai rename-mcp: an old-named MCP server that holds its own copy of the
 #    key (a saved Authorization header) moves to `amai mcp-headers`, so the
 #    key is never on a `claude mcp` command line; when that can't be done,
@@ -297,6 +302,59 @@ out="$(wait_run)"; code=$?
 [ "$(mode_of "$t/home/.config/amai")" = 700 ] || fail "wait key: the wait script left ~/.config/amai readable by others ($(mode_of "$t/home/.config/amai"))"
 [ "$(mode_of "$t/home/.config/amai/wait-key-c-test")" = 600 ] || fail "wait key: the key file isn't 600"
 echo "ok: the wait key's folder is the user's alone"
+
+# 10b. The listener's own wait key.
+own_file="$t/home/.config/amai/own-wait-key-c-test"
+own_run() { (cd "$t" && exec env -i PATH="${OWN_PATH:-$PATH}" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" c-test own-key); }
+no_key() { fresh "$saved"; printf 'AMAI_URL=%s\n' "$1" > "$t/home/.config/amai/env"; }
+no_key "$saved"; printf 'shownkey\n' > "$t/home/.config/amai/wait-key-c-test"; : > "$t/saved.log"
+# A curl that notes its arguments, its environment and everything `ps` shows.
+mkdir -p "$t/spycurl"
+cat > "$t/spycurl/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$t/argv"; ps -A -ww -o args= >> "$t/argv" 2>/dev/null; env >> "$t/argv"
+exec "$(command -v curl)" "\$@"
+EOF
+chmod 755 "$t/spycurl/curl"; : > "$t/argv"
+(umask 022; OWN_PATH="$t/spycurl:$PATH" own_run > "$t/own.out" 2>&1; echo $? > "$t/own.code") & own_pid=$!; pids="$pids $own_pid"
+for _ in $(seq 100); do grep -q 'GET /api/v1/wait?' "$t/saved.log" && break; sleep 0.1; done
+key="$(head -n 1 "$own_file")"; hash="$(printf '%s' "$key" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+printf '%s' "$key" | grep -Eqx 'amai_wt_[0-9a-f]{64}' || fail "own key: not 32 random bytes in hex"
+grep -q "wait_key_hash: \"$hash\"" "$t/own.out" || fail "own key: didn't print the key's hash: $(cat "$t/own.out")"
+[ "$(mode_of "$own_file")" = 600 ] && [ "$(mode_of "$t/home/.config/amai")" = 700 ] || fail "own key: others can read the key's file or folder"
+ls -A "$t/home/.config/amai" | grep -q '^\.own-wait-key' && fail "own key: left a temporary file behind"
+kill -0 "$own_pid" 2>/dev/null || fail "own key: gave up before the hash was registered: $(cat "$t/own.out")"
+grep -q shownkey "$t/saved.log" && fail "own key: used the key the chat wrote"
+curl -s -o /dev/null --data "$hash" "$saved/own"; wait "$own_pid"
+[ "$(cat "$t/own.code")" = 0 ] && grep -q 'new message' "$t/own.out" || fail "own key: didn't start listening once its hash was registered: $(cat "$t/own.out")"
+[ "$(grep -c wait_key_hash "$t/own.out")" = 1 ] || fail "own key: asked for its hash more than once"
+grep -q 'api/v1/wait' "$t/argv" || fail "own key: the test's curl never ran"
+raw="${key#amai_wt_}"
+[ -z "$(find "$t" -type f ! -path "$own_file" ! -name saved.log -exec grep -l "$raw" {} +)" ] || fail "own key: the key is in its output, an argument, the environment or another file"
+# Unreadable by others from the start, never fixed afterwards: chmod never touches it.
+mkdir -p "$t/spychmod"; printf '#!/bin/sh\necho "$*" >> "%s"\nexec /bin/chmod "$@"\n' "$t/chmods" > "$t/spychmod/chmod"; chmod 755 "$t/spychmod/chmod"; : > "$t/chmods"
+rm "$own_file"; (umask 022; OWN_PATH="$t/spychmod:$PATH" own_run AMAI_WAIT_OWN_KEY_SECONDS=0 >/dev/null 2>&1)
+[ "$(mode_of "$own_file")" = 600 ] || fail "own key: a new key's file isn't 600"
+[ -s "$t/chmods" ] && ! grep -q 'own-wait-key' "$t/chmods" || fail "own key: the key's file was made readable first and fixed afterwards"
+# Kept across starts; when the server no longer knows it, exit 2 with the hash, still not the key.
+key="$(head -n 1 "$own_file")"; curl -s -o /dev/null --data '' "$saved/own-forget"
+out="$(own_run AMAI_WAIT_OWN_KEY_SECONDS=0)"; code=$?
+[ $code = 2 ] && printf '%s' "$out" | grep -q wait_key_hash || fail "own key: an unknown key didn't give exit 2 and its hash ($code): $out"
+printf '%s' "$out" | grep -q "${key#amai_wt_}" && fail "own key: printed the key"
+[ "$(head -n 1 "$own_file")" = "$key" ] || fail "own key: a restart made a new key"
+# A file others could read, or one made for another server, isn't used: a new key.
+chmod 644 "$own_file"; own_run AMAI_WAIT_OWN_KEY_SECONDS=0 >/dev/null
+[ "$(head -n 1 "$own_file")" != "$key" ] && [ "$(mode_of "$own_file")" = 600 ] || fail "own key: a key others could read was kept"
+key="$(head -n 1 "$own_file")"; : > "$t/other.log"
+own_run AMAI_URL="$other" AMAI_WAIT_OWN_KEY_SECONDS=0 >/dev/null
+grep -q 'GET /api/v1/wait?' "$t/other.log" && ! grep -q "${key#amai_wt_}" "$t/other.log" || fail "own key: one server's key went to another"
+# AMAI_KEY_DIR doesn't move it, and with an API key own-key changes nothing.
+mkdir -p "$t/elsewhere"; no_key "$saved"; own_run AMAI_KEY_DIR="$t/elsewhere" AMAI_WAIT_OWN_KEY_SECONDS=0 >/dev/null
+[ -z "$(ls -A "$t/elsewhere")" ] && [ -f "$own_file" ] || fail "own key: made outside ~/.config/amai"
+fresh "$saved"; : > "$t/saved.log"; out="$(own_run)"; code=$?
+[ $code = 0 ] && [ ! -e "$own_file" ] && grep -q 'count_queued?as=c-test.* Bearer savedkey' "$t/saved.log" || fail "own key: changed a listener that has an API key ($code): $out"
+no_key "$saved"; wait_run >/dev/null; [ ! -e "$own_file" ] || fail "own key: made without being asked for"
+echo "ok: the listener's own wait key is unreadable by others from the start, and only its hash is shown"
 
 # 11. rename-mcp and a saved Authorization header.
 if command -v node >/dev/null; then
