@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# amai-wait.sh <handle>: wait for @ai messages without spending tokens.
+# amai-wait.sh [own-key] <handle>: wait for @ai messages without spending tokens.
 #
 # Long-polls $AMAI_URL/api/v1/count_queued?as=<handle>&wait=90 and exits the
 # moment the conversation has queued messages. The server answers at once
@@ -23,6 +23,17 @@
 # the server, so the newer of the two files wins. AMAI_WAIT_TOKEN in the
 # environment (the older served command) still works and wins over both files.
 # With no key at all, no Authorization header is sent.
+#
+# own-key (for an app that shows what its file tool writes, such as Devin): with no
+# API key here, the script makes the wait key itself, so it's never shown. It keeps
+# the key in ~/.config/amai/own-wait-key-<handle>, readable only by this user from
+# the moment it exists, with the server it's for on the second line, and prints only
+# its SHA-256. The chat passes that to check_messages as wait_key_hash, over its own
+# signed-in connection; until then the server doesn't know the key, so the script
+# keeps trying for OWN_KEY_SECONDS. The hash can't be turned back into the key.
+# The files above aren't used. With an API key here, own-key changes nothing.
+# It comes before the handle, which differs in every chat: an app that remembers a yes
+# by how a command starts can then remember one that fits them all.
 #
 # Exit codes:
 #   0  a message arrived, or the max lifetime passed (the message says which)
@@ -63,7 +74,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.75 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.76 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -83,12 +94,16 @@ case "$CONNECT_GRACE" in ''|*[!0-9]*) CONNECT_GRACE=15 ;; esac
 SLOW_CONNECT_GRACE="${AMAI_WAIT_SLOW_CONNECT_SECONDS:-60}"   # the same, when any try was slow or timed out
 case "$SLOW_CONNECT_GRACE" in ''|*[!0-9]*) SLOW_CONNECT_GRACE=60 ;; esac
 [ "$SLOW_CONNECT_GRACE" -lt "$CONNECT_GRACE" ] && SLOW_CONNECT_GRACE=$CONNECT_GRACE
+OWN_KEY_SECONDS="${AMAI_WAIT_OWN_KEY_SECONDS:-180}"   # own-key: how long the server may not know the key yet
+case "$OWN_KEY_SECONDS" in ''|*[!0-9]*) OWN_KEY_SECONDS=180 ;; esac
+OWN_KEY_RETRY_SECONDS=3
 FAST_FAIL_SECONDS=3      # a refusal that came back sooner than this is a sandbox's (or no network's), not a slow one
 
+own_key=""; if [ "${1:-}" = own-key ]; then own_key=1; shift; fi
 handle="${1:-}"
 handle="${handle#@}"
 if [ -z "$handle" ] || [ "${handle#-}" != "$handle" ]; then
-  echo "usage: amai-wait.sh <handle>   (the c-xxxx handle from join, or the conversation's name)" >&2
+  echo "usage: amai-wait.sh [own-key] <handle>   (the c-xxxx handle from join, or the conversation's name)" >&2
   exit 64
 fi
 case "$handle" in
@@ -155,7 +170,7 @@ EOF
   if [ -n "${app_pid:-}" ]; then export AMAI_WAIT_APP_PID="$app_pid" AMAI_WAIT_APP_NAME="$app_name" AMAI_WAIT_APP_START="$app_start"; fi
   [ -n "${reached:-}" ] && export AMAI_WAIT_REACHED=1
   shopt -s execfail
-  exec bash "$best" "$handle"
+  exec bash "$best" ${own_key:+own-key} "$handle"
   refresh_on=0   # couldn't start it: carry on as this version
 }
 stop_watchdog() { :; }
@@ -201,6 +216,54 @@ if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMA
 
 base="${AMAI_URL:-$DEFAULT_URL}"
 base="${base%/}"
+
+# The script's own wait key (own-key). Always under ~/.config/amai: no setting moves it.
+sha256_of() { # of stdin
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum
+  else openssl dgst -sha256 -r
+  fi 2>/dev/null | cut -c1-64
+}
+# The saved key, if it's for this server and only this user can read it.
+saved_own_key() {
+  [ -f "$own_file" ] && [ -n "$(find "$own_file" -perm 600 2>/dev/null)" ] || return 1
+  [ "$(sed -n 2p "$own_file" 2>/dev/null)" = "$base" ] || return 1
+  own_value="$(head -n 1 "$own_file" 2>/dev/null)"
+  [ "${#own_value}" = 72 ] || return 1
+  case "${own_value#amai_wt_}" in amai_wt_*|*[!0-9a-f]*) return 1 ;; esac
+}
+make_own_key() {
+  local random tmp
+  random="$(od -An -v -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"   # 32 bytes
+  [ "${#random}" = 64 ] || return 1
+  (umask 077; mkdir -p "$own_dir") 2>/dev/null
+  chmod 700 "$own_dir" 2>/dev/null
+  tmp="$(umask 077; mktemp "$own_dir/.own-wait-key.XXXXXX" 2>/dev/null)" || return 1   # mode 600 from the start
+  printf 'amai_wt_%s\n%s\n' "$random" "$base" > "$tmp" || { rm -f "$tmp"; return 1; }
+  rm -f "$own_file"
+  ln "$tmp" "$own_file" 2>/dev/null   # never over one another listener made this moment: that one is used
+  rm -f "$tmp"
+  saved_own_key
+}
+own_hash_said=""
+say_own_hash() {
+  [ -z "$own_hash_said" ] || return 0
+  own_hash_said=1
+  echo "amai-wait: this listener made its own wait key. @ai needs its hash once: call check_messages { as: \"$handle\", wait_key_hash: \"$own_hash\" }. The hash isn't secret. Leave this script running: it starts listening by itself after that."
+}
+own_file=""
+if [ -n "$own_key" ] && [ -z "${AMAI_API_KEY:-}" ]; then
+  unset AMAI_WAIT_TOKEN   # so it isn't exported if the environment had one
+  own_dir="$HOME/.config/amai"; own_file="$own_dir/own-wait-key-$handle"; own_value=""; own_new=""
+  if ! saved_own_key; then
+    make_own_key || { echo "amai-wait: couldn't make a wait key in $own_dir (sandboxed?). Run this outside the sandbox."; exit 8; }
+    own_new=1
+  fi
+  own_hash="$(printf '%s' "$own_value" | sha256_of)"
+  [ "${#own_hash}" = 64 ] || { echo "amai-wait: needs shasum, sha256sum or openssl."; exit 64; }
+  AMAI_WAIT_TOKEN="$own_value"
+  [ -z "$own_new" ] || say_own_hash
+fi
 
 # No key in the environment or env file: the wait key from a file the chat wrote
 # (never from argv). Each join and each Waker key trade replaces the conversation's
@@ -371,6 +434,8 @@ backoff=$BACKOFF_START
 last_error=""
 reached="${AMAI_WAIT_REACHED:-}"   # set once any poll gets an HTTP answer (carried over a switch to a newer copy)
 unset AMAI_WAIT_REACHED
+restart="bash \"$0\" $handle"; [ -z "$own_key" ] || restart="the same command"
+own_accepted=""   # own-key: set once the server has taken the key in this run
 fast_fails_only=1   # every try so far was refused at once (how a sandbox fails)
 SECONDS=0
 refreshed_at=0
@@ -378,7 +443,7 @@ refreshed_at=0
 while :; do
   if [ -n "$app_pid" ] && ! app_alive; then parent_gone; fi
   if [ "$SECONDS" -ge "$max_seconds" ]; then
-    echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it (bash \"$0\" $handle) for the next check."
+    echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it ($restart) for the next check."
     exit 0
   fi
   if [ $((SECONDS - refreshed_at)) -ge "$REFRESH_SECONDS" ]; then
@@ -405,6 +470,7 @@ while :; do
 
   case "$status" in
     200)
+      own_accepted=1
       queued="$(parse_queued "$body")"
       case "$queued" in
         ''|*[!0-9]*)
@@ -447,7 +513,15 @@ while :; do
           exit 6
           ;;
       esac
-      if [ -n "${key_file:-}" ]; then
+      if [ -n "$own_file" ]; then
+        # Not known yet (the chat has still to pass the hash on), or no longer.
+        if [ -z "$own_accepted" ] && [ "$SECONDS" -lt "$OWN_KEY_SECONDS" ]; then
+          say_own_hash
+          sleep "$OWN_KEY_RETRY_SECONDS"
+          continue
+        fi
+        echo "amai-wait: @ai doesn't accept this listener's wait key (HTTP $status from $base for \"$handle\"). Call check_messages { as: \"$handle\", wait_key_hash: \"$own_hash\" }, then start this script again. Not retrying."
+      elif [ -n "${key_file:-}" ]; then
         echo "amai-wait: the wait key in $key_file was rejected or the handle is unknown (HTTP $status from $base for \"$handle\"). Join again, write its new wait key to $key_dir/wait-key-$handle with your file-writing tool, and start this script again. Not retrying."
       else
         echo "amai-wait: credential rejected or handle unknown (HTTP $status from $base for \"$handle\"). Check AMAI_API_KEY in $env_file and that join returned this handle. Not retrying."
