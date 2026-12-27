@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# amai-wait.sh <handle> [own-key]: wait for @ai messages without spending tokens.
+# amai-wait.sh [own-key] <handle>: wait for @ai messages without spending tokens.
 #
 # Long-polls $AMAI_URL/api/v1/count_queued?as=<handle>&wait=90 and exits the
 # moment the conversation has queued messages. The server answers at once
@@ -32,6 +32,8 @@
 # signed-in connection; until then the server doesn't know the key, so the script
 # keeps trying for OWN_KEY_SECONDS. The hash can't be turned back into the key.
 # The files above aren't used. With an API key here, own-key changes nothing.
+# It comes before the handle, which differs in every chat: an app that remembers a yes
+# by how a command starts can then remember one that fits them all.
 #
 # Exit codes:
 #   0  a message arrived, or the max lifetime passed (the message says which)
@@ -97,16 +99,16 @@ case "$OWN_KEY_SECONDS" in ''|*[!0-9]*) OWN_KEY_SECONDS=180 ;; esac
 OWN_KEY_RETRY_SECONDS=3
 FAST_FAIL_SECONDS=3      # a refusal that came back sooner than this is a sandbox's (or no network's), not a slow one
 
+own_key=""; if [ "${1:-}" = own-key ]; then own_key=1; shift; fi
 handle="${1:-}"
 handle="${handle#@}"
 if [ -z "$handle" ] || [ "${handle#-}" != "$handle" ]; then
-  echo "usage: amai-wait.sh <handle> [own-key]   (the c-xxxx handle from join, or the conversation's name)" >&2
+  echo "usage: amai-wait.sh [own-key] <handle>   (the c-xxxx handle from join, or the conversation's name)" >&2
   exit 64
 fi
 case "$handle" in
   *[!A-Za-z0-9._-]*) echo "amai-wait: \"$handle\" doesn't look like a handle or name." >&2; exit 64 ;;
 esac
-own_key=""; [ "${2:-}" = own-key ] && own_key=1
 if ! command -v curl >/dev/null 2>&1; then
   echo "amai-wait: curl is required." >&2
   exit 64
@@ -168,7 +170,7 @@ EOF
   if [ -n "${app_pid:-}" ]; then export AMAI_WAIT_APP_PID="$app_pid" AMAI_WAIT_APP_NAME="$app_name" AMAI_WAIT_APP_START="$app_start"; fi
   [ -n "${reached:-}" ] && export AMAI_WAIT_REACHED=1
   shopt -s execfail
-  exec bash "$best" "$handle" ${own_key:+own-key}
+  exec bash "$best" ${own_key:+own-key} "$handle"
   refresh_on=0   # couldn't start it: carry on as this version
 }
 stop_watchdog() { :; }

@@ -305,7 +305,7 @@ echo "ok: the wait key's folder is the user's alone"
 
 # 10b. The listener's own wait key.
 own_file="$t/home/.config/amai/own-wait-key-c-test"
-own_run() { (cd "$t" && exec env -i PATH="${OWN_PATH:-$PATH}" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" c-test own-key); }
+own_run() { (cd "$t" && exec env -i PATH="${OWN_PATH:-$PATH}" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" own-key c-test); }
 no_key() { fresh "$saved"; printf 'AMAI_URL=%s\n' "$1" > "$t/home/.config/amai/env"; }
 no_key "$saved"; printf 'shownkey\n' > "$t/home/.config/amai/wait-key-c-test"; : > "$t/saved.log"
 # A curl that notes its arguments, its environment and everything `ps` shows.
@@ -354,6 +354,10 @@ mkdir -p "$t/elsewhere"; no_key "$saved"; own_run AMAI_KEY_DIR="$t/elsewhere" AM
 fresh "$saved"; : > "$t/saved.log"; out="$(own_run)"; code=$?
 [ $code = 0 ] && [ ! -e "$own_file" ] && grep -q 'count_queued?as=c-test.* Bearer savedkey' "$t/saved.log" || fail "own key: changed a listener that has an API key ($code): $out"
 no_key "$saved"; wait_run >/dev/null; [ ! -e "$own_file" ] || fail "own key: made without being asked for"
+# Switching to a newer copy keeps own-key.
+no_key "$saved"; mkdir -p "$t/home/.config/amai/bin"; as_version 0.0.1 "$stable"; install_plugin 9.9.9
+out="$(env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 AMAI_WAIT_OWN_KEY_SECONDS=0 bash "$stable" own-key c-test)"
+printf '%s' "$out" | grep -q 'this is 9.9.9' && printf '%s' "$out" | grep -q wait_key_hash || fail "own key: lost when the script switched to a newer copy: $out"
 echo "ok: the listener's own wait key is unreadable by others from the start, and only its hash is shown"
 
 # 11. rename-mcp and a saved Authorization header.
