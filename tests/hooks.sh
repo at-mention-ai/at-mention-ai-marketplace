@@ -35,6 +35,10 @@
 #    out of `ps`, waits for the server to learn the hash, uses the same key
 #    again, and makes a new one for another server. Without own-key, or
 #    with an API key, nothing changes.
+# 10c. A second @ai server: its key, saved in ~/.config/amai/env.<host>, is
+#    used when AMAI_URL names that server, or, with no server named, when the
+#    first server doesn't know the handle. Each key goes only to the server
+#    saved with it; a file whose AMAI_URL isn't that server's is never used.
 # 11. amai rename-mcp: an old-named MCP server that holds its own copy of the
 #    key (a saved Authorization header) moves to `amai mcp-headers`, so the
 #    key is never on a `claude mcp` command line; when that can't be done,
@@ -359,6 +363,42 @@ no_key "$saved"; mkdir -p "$t/home/.config/amai/bin"; as_version 0.0.1 "$stable"
 out="$(env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 AMAI_WAIT_OWN_KEY_SECONDS=0 bash "$stable" own-key c-test)"
 printf '%s' "$out" | grep -q 'this is 9.9.9' && printf '%s' "$out" | grep -q wait_key_hash || fail "own key: lost when the script switched to a newer copy: $out"
 echo "ok: the listener's own wait key is unreadable by others from the start, and only its hash is shown"
+
+# 10c. A second server.
+second() { # the first server in env, the second in env.<host> (with $1 as that file's AMAI_URL)
+  fresh "$saved"; printf 'AMAI_URL=%s\nAMAI_API_KEY=otherkey\n' "${1:-$other}" > "$t/home/.config/amai/env.127.0.0.1:$port_other"
+}
+keys_stayed() {
+  grep -q "Bearer otherkey" "$t/saved.log" && fail "second server: its key went to the first server ($1)"
+  grep -q "Bearer savedkey" "$t/other.log" && fail "second server: the first server's key went to it ($1)"
+  return 0
+}
+second; out="$(WAIT_HANDLE=c-for-otherkey wait_run AMAI_URL="$other")"; code=$?
+[ $code = 0 ] && grep -q 'count_queued?as=c-for-otherkey.* Bearer otherkey' "$t/other.log" || fail "second server: AMAI_URL didn't pick its env.<host> key ($code): $out"
+[ -s "$t/saved.log" ] && fail "second server: AMAI_URL named it, yet the first server was asked"
+keys_stayed "AMAI_URL"
+# No server named: the first doesn't know the handle, so the second is asked, with its own key.
+second; out="$(WAIT_HANDLE=c-for-otherkey wait_run)"; code=$?
+[ $code = 0 ] && grep -q 'Bearer savedkey' "$t/saved.log" && grep -q 'count_queued?as=c-for-otherkey.* Bearer otherkey' "$t/other.log" || fail "second server: an unknown handle wasn't tried on the saved second server ($code): $out"
+keys_stayed "no server named"
+# The first server's own handle: the second is never asked.
+second; out="$(WAIT_HANDLE=c-for-savedkey wait_run)"; code=$?
+[ $code = 0 ] && [ ! -s "$t/other.log" ] || fail "second server: asked though the first server knew the handle ($code): $out"
+# Nobody knows it: exit 2, and still each key only to its own server.
+second; out="$(WAIT_HANDLE=c-for-nobody wait_run)"; code=$?
+[ $code = 2 ] && grep -q 'Bearer otherkey' "$t/other.log" && printf '%s' "$out" | grep -q 'env.<its host>' || fail "second server: an unknown handle didn't end with exit 2 after trying both ($code): $out"
+keys_stayed "nobody knows it"
+# An env.<host> file that names another server than its host isn't used for that host, nor its key sent anywhere else.
+second "$saved"; out="$(WAIT_HANDLE=c-for-otherkey wait_run AMAI_URL="$other")"; code=$?
+[ $code = 2 ] && ! grep -q 'Bearer' "$t/other.log" || fail "second server: used an env.<host> file saved for another server ($code): $out"
+grep -q "Bearer otherkey" "$t/saved.log" && fail "second server: a mislabelled file's key went out"
+# AMAI_ENV_FILE names one file: no other is tried.
+second; out="$(WAIT_HANDLE=c-for-otherkey wait_run AMAI_ENV_FILE="$t/home/.config/amai/env")"; code=$?
+[ $code = 2 ] && [ ! -s "$t/other.log" ] || fail "second server: tried another server though AMAI_ENV_FILE named one file ($code): $out"
+# With no env.* file, nothing changes: exit 2 from the first server.
+fresh "$saved"; out="$(WAIT_HANDLE=c-for-otherkey wait_run)"; code=$?
+[ $code = 2 ] && [ "$(grep -c count_queued "$t/saved.log")" = 1 ] || fail "second server: with none saved, an unknown handle didn't end with exit 2 at once ($code): $out"
+echo "ok: a second server's listener uses that server's own saved key, and no key goes to another server"
 
 # 11. rename-mcp and a saved Authorization header.
 if command -v node >/dev/null; then
