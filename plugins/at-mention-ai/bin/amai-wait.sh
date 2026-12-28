@@ -62,7 +62,10 @@
 #      or timed out (a busy computer, a network that's coming back), it keeps
 #      trying for AMAI_WAIT_SLOW_CONNECT_SECONDS (60 s) first. Usually a sandbox
 #      or no network: run it outside the sandbox. Once a poll has reached the
-#      server, outages are retried as before.
+#      server, outages are retried as before. Time the computer spent asleep
+#      doesn't count: a try or pause that took far longer than it can (a Mac
+#      that slept mid-wait) starts the first-connection clock again, with the
+#      longer budget, so a listener started just before sleep connects after.
 #   64 bad usage
 #
 # Parent watch: at launch the script notes the app that started it: the first
@@ -80,7 +83,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.77 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.78 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -104,6 +107,8 @@ OWN_KEY_SECONDS="${AMAI_WAIT_OWN_KEY_SECONDS:-180}"   # own-key: how long the se
 case "$OWN_KEY_SECONDS" in ''|*[!0-9]*) OWN_KEY_SECONDS=180 ;; esac
 OWN_KEY_RETRY_SECONDS=3
 FAST_FAIL_SECONDS=3      # a refusal that came back sooner than this is a sandbox's (or no network's), not a slow one
+SLEEP_SLACK="${AMAI_WAIT_SLEEP_SLACK_SECONDS:-30}"   # a try or pause this much past its own limit means the computer slept
+case "$SLEEP_SLACK" in ''|*[!0-9]*) SLEEP_SLACK=30 ;; esac
 
 own_key=""; if [ "${1:-}" = own-key ]; then own_key=1; shift; fi
 handle="${1:-}"
@@ -354,7 +359,7 @@ other_server() {
     tried_urls="$tried_urls${file_url%/} "
     echo "amai-wait: $base doesn't know \"$handle\"; trying ${file_url%/}, saved in $f."
     env_file="$f"; base="${file_url%/}"; api_key="$file_key"
-    reached=""; fast_fails_only=1
+    reached=""; fast_fails_only=1; connect_from=$SECONDS
     set_url
     return 0
   done
@@ -501,6 +506,15 @@ restart="bash \"$0\" $handle"; [ -z "$own_key" ] || restart="the same command"
 own_accepted=""   # own-key: set once the server has taken the key in this run
 fast_fails_only=1   # every try so far was refused at once (how a sandbox fails)
 SECONDS=0
+connect_from=0   # when the first-connection clock started: SECONDS counts sleep too, so a sleep starts it again
+# A step (a try or a pause) that started at $1 and can last at most $2 s took far longer: the computer slept
+# through it. Not reached yet: start the first-connection clock again, with the longer budget (waking, the network
+# may need a few seconds, refusing at once meanwhile). 0 when it slept.
+slept_through() {
+  [ $((SECONDS - $1)) -gt $(($2 + SLEEP_SLACK)) ] || return 1
+  if [ -z "$reached" ]; then connect_from=$SECONDS; fast_fails_only=0; fi
+  return 0
+}
 refreshed_at=0
 
 while :; do
@@ -517,6 +531,7 @@ while :; do
   started=$SECONDS
   response="$(poll)"
   curl_rc=$?   # curl's own exit code (the pipeline's last command)
+  slept_through "$started" "$CURL_MAX_SECONDS"
   tail_line="${response##*$'\n'}"
   body="${response%$'\n'*}"
   [ "$body" = "$response" ] && body=""
@@ -648,20 +663,23 @@ while :; do
     esac
     grace=$SLOW_CONNECT_GRACE
     [ "$fast_fails_only" = 1 ] && grace=$CONNECT_GRACE
-    if [ "$SECONDS" -ge "$grace" ]; then
+    waited=$((SECONDS - connect_from))
+    if [ "$waited" -ge "$grace" ]; then
       if [ "$fast_fails_only" = 1 ]; then
-        echo "amai-wait: couldn't reach $base in ${SECONDS}s (every try was refused at once). Probably sandboxed or offline: run this outside the sandbox, or check the network, then start it again."
+        echo "amai-wait: couldn't reach $base in ${waited}s (every try was refused at once). Probably sandboxed or offline: run this outside the sandbox, or check the network, then start it again."
       else
-        echo "amai-wait: couldn't reach $base in ${SECONDS}s (tries timed out or were slow). Probably offline or the server is down; if this runs in a sandbox, run it outside the sandbox. Check the network, then start it again."
+        echo "amai-wait: couldn't reach $base in ${waited}s (tries timed out or were slow). Probably offline or the server is down; if this runs in a sandbox, run it outside the sandbox. Check the network, then start it again."
       fi
       exit 8
     fi
     # Don't sleep past the deadline: one last try right at it.
-    [ $((SECONDS + pause)) -gt "$grace" ] && pause=$((grace - SECONDS))
+    [ $((waited + pause)) -gt "$grace" ] && pause=$((grace - waited))
   fi
 
   # Network error, 429, 5xx or a garbled answer: back off 5, 10, 20, 40, 60, 60…
+  paused_at=$SECONDS
   sleep "$pause"
+  slept_through "$paused_at" "$pause"
   backoff=$((backoff * 2))
   [ "$backoff" -gt "$BACKOFF_MAX" ] && backoff=$BACKOFF_MAX
 done
