@@ -12,7 +12,8 @@
 # 4. amai-wait.sh: an env file it can't read, or a server it never
 #    reaches, ends it with exit 8 and a clear line: soon when every try is
 #    refused at once (a sandbox), later when tries are slow or time out (a busy
-#    computer); a queued message, exit 0.
+#    computer); a queued message, exit 0. Time the computer slept through
+#    (a pause that took far longer than it can) doesn't count.
 # 5. amai-wait.sh: @ai's own 403 (a JSON body) gives the server's message and
 #    exit 4; any other 403 (a proxy's HTML page) gives the proxy line, exit 5.
 # 6. amai-wait.sh's parent watch: the app that started it (any app, not only
@@ -148,6 +149,29 @@ printf '#!/bin/sh\nexit 6\n' > "$t/slowcurl/curl"
 SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=60)"; code=$?
 [ $code = 8 ] && [ "$SECONDS" -le 6 ] && printf '%s' "$out" | grep -q "refused at once" || fail "wait: a failed name lookup didn't give up on the short budget (${SECONDS}s, $code): $out"
 echo "ok: the wait script stops at once when it can't read its settings or is refused at once, and gives slow tries longer"
+# Asleep (a Mac on battery, the listener not connected yet): a pause that took far longer than it can is time
+# asleep, not time spent trying. The first-connection clock starts again, so it connects once awake.
+mkdir -p "$t/sleepy"
+cat > "$t/sleepy/curl" <<EOF
+#!/bin/sh
+n=\$(cat "$t/sleepy/n" 2>/dev/null || echo 0); n=\$((n + 1)); echo \$n > "$t/sleepy/n"
+[ "\${FAKE_CURL_OK_AT:-0}" -gt 0 ] && [ \$n -ge "\$FAKE_CURL_OK_AT" ] && { printf '{"queued": 1}\n200 90'; exit 0; }
+exit 28
+EOF
+cat > "$t/sleepy/sleep" <<EOF
+#!/bin/sh
+# The first pause: the computer sleeps through it (7 s, whatever was asked).
+[ -e "$t/sleepy/slept" ] && exec /bin/sleep "\$@"
+: > "$t/sleepy/slept"; exec /bin/sleep 7
+EOF
+chmod 755 "$t/sleepy/curl" "$t/sleepy/sleep"
+asleep_run() { rm -f "$t/sleepy/n" "$t/sleepy/slept"; wait_run PATH="$t/sleepy:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=4 AMAI_WAIT_SLEEP_SLACK_SECONDS=1 "$@"; }
+SECONDS=0; out="$(asleep_run FAKE_CURL_OK_AT=3)"; code=$?
+[ $code = 0 ] && printf '%s' "$out" | grep -q 'new message' || fail "wait: a listener asleep before it connected gave up instead of connecting on waking (${SECONDS}s, $code): $out"
+# Awake again and still unreachable: it gives up on the usual budget, counted from waking.
+SECONDS=0; out="$(asleep_run)"; code=$?
+[ $code = 8 ] && [ "$SECONDS" -ge 10 ] && printf '%s' "$out" | grep -q "couldn't reach .* in [45]s" || fail "wait: after sleeping, an unreachable server wasn't given its budget from waking (${SECONDS}s, $code): $out"
+echo "ok: time asleep doesn't count against connecting"
 # @ai's own 403 (JSON) is its refusal, said as the server put it: exit 4.
 # Any other 403 (a proxy's HTML page) is the proxy: exit 5.
 fresh "$saved"
