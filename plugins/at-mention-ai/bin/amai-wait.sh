@@ -24,6 +24,12 @@
 # environment (the older served command) still works and wins over both files.
 # With no key at all, no Authorization header is sent.
 #
+# A second @ai server (say a personal one beside work's): its key goes in
+# ~/.config/amai/env.<host> (AMAI_URL and AMAI_API_KEY of that server), beside
+# the first server's env. AMAI_URL=<that server> picks that file; with no server
+# named, a handle the first server doesn't know is tried on each server saved in
+# an env.<host> file, each with its own key. AMAI_ENV_FILE names one file instead.
+#
 # own-key (for an app that shows what its file tool writes, such as Devin): with no
 # API key here, the script makes the wait key itself, so it's never shown. It keeps
 # the key in ~/.config/amai/own-wait-key-<handle>, readable only by this user from
@@ -74,7 +80,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.76 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.77 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -193,7 +199,11 @@ if [ -d "$env_dir" ] && ! ls -A "$env_dir" >/dev/null 2>&1; then
   echo "amai-wait: can't read $env_dir (sandboxed?). Run this outside the sandbox."
   exit 8
 fi
-if [ -r "$env_file" ]; then
+# Sets file_url and file_key from env file $1 (both empty if it can't be read).
+read_env() {
+  local line key value
+  file_url=""; file_key=""
+  [ -r "$1" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#export }"
     key="${line%%=*}"
@@ -207,12 +217,46 @@ if [ -r "$env_file" ]; then
       AMAI_URL) file_url="$value" ;;
       AMAI_API_KEY) file_key="$value" ;;
     esac
-  done < "$env_file"
+  done < "$1"
+}
+read_env "$env_file"
+
+# A second @ai server (a personal one beside work's, say): its key is saved
+# beside the first, in ~/.config/amai/env.<host> (env.atmention.example.com, or
+# env.localhost:3400), with that server's AMAI_URL in it. A file whose AMAI_URL
+# isn't that server's is never used for it. Not when AMAI_ENV_FILE names the file.
+# Prints the host[:port] of URL $1.
+url_host() { local h="${1#*://}"; h="${h%%/*}"; printf '%s' "${h##*@}"; }
+env_url_given="${AMAI_URL:-}"
+key_given="${AMAI_API_KEY:-}"
+if [ -z "${AMAI_ENV_FILE:-}" ] && [ -z "$key_given" ] && [ -n "$env_url_given" ] && [ "${env_url_given%/}" != "${file_url%/}" ]; then
+  server_env="$env_dir/env.$(url_host "$env_url_given")"
+  saved_url="$file_url"; saved_key="$file_key"
+  read_env "$server_env"
+  if [ -n "$file_key" ] && [ "${file_url%/}" = "${env_url_given%/}" ]; then
+    env_file="$server_env"
+  else
+    file_url="$saved_url"; file_key="$saved_key"
+  fi
 fi
 # The saved key belongs to the saved server: never send it to another one
 # (AMAI_URL naming a self-hosted server, say)..
 [ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
 if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
+
+# Started with no server named (the command a second server's join gives:
+# `bash ~/.config/amai/bin/amai-wait.sh <handle>`), the handle may be that
+# server's. If the first server doesn't know it, the script tries each other
+# server saved in ~/.config/amai/env.*, each with its own key only (see
+# "other_server" below). Only when nothing in the environment chose the server or key.
+other_envs=""
+if [ -z "${AMAI_ENV_FILE:-}" ] && [ -z "$env_url_given" ] && [ -z "$key_given" ] && [ -z "${AMAI_WAIT_TOKEN:-}" ] && [ -n "${AMAI_API_KEY:-}" ]; then
+  for f in "$env_dir"/env.*; do
+    case "$f" in *'/env.*'|*.tmp.*|*.bak) continue ;; esac
+    [ -f "$f" ] && [ -r "$f" ] && other_envs="$other_envs$f"$'\n'
+  done
+fi
+tried_urls=" ${AMAI_URL%/} "
 
 base="${AMAI_URL:-$DEFAULT_URL}"
 base="${base%/}"
@@ -297,6 +341,25 @@ set_url() {
   fi
 }
 set_url
+
+# The server saved in the next ~/.config/amai/env.* file not tried yet, with
+# that file's own key (see "Started with no server named" above). 1 when none is left.
+other_server() {
+  local f
+  while [ -n "$other_envs" ]; do
+    f="${other_envs%%$'\n'*}"; other_envs="${other_envs#*$'\n'}"
+    read_env "$f"
+    [ -n "$file_url" ] && [ -n "$file_key" ] || continue
+    case "$tried_urls" in *" ${file_url%/} "*) continue ;; esac
+    tried_urls="$tried_urls${file_url%/} "
+    echo "amai-wait: $base doesn't know \"$handle\"; trying ${file_url%/}, saved in $f."
+    env_file="$f"; base="${file_url%/}"; api_key="$file_key"
+    reached=""; fast_fails_only=1
+    set_url
+    return 0
+  done
+  return 1
+}
 
 # One poll. Prints the body, then a last line "<HTTP status> <X-Amai-Max-Wait>"
 # ("000" when curl couldn't connect; an old curl without %header leaves the
@@ -513,6 +576,8 @@ while :; do
           exit 6
           ;;
       esac
+      # Never answered here yet: the handle may be another saved server's.
+      if [ -z "$own_accepted" ] && [ -z "$own_file" ] && other_server; then continue; fi
       if [ -n "$own_file" ]; then
         # Not known yet (the chat has still to pass the hash on), or no longer.
         if [ -z "$own_accepted" ] && [ "$SECONDS" -lt "$OWN_KEY_SECONDS" ]; then
@@ -524,7 +589,7 @@ while :; do
       elif [ -n "${key_file:-}" ]; then
         echo "amai-wait: the wait key in $key_file was rejected or the handle is unknown (HTTP $status from $base for \"$handle\"). Join again, write its new wait key to $key_dir/wait-key-$handle with your file-writing tool, and start this script again. Not retrying."
       else
-        echo "amai-wait: credential rejected or handle unknown (HTTP $status from $base for \"$handle\"). Check AMAI_API_KEY in $env_file and that join returned this handle. Not retrying."
+        echo "amai-wait: credential rejected or handle unknown (HTTP $status from $base for \"$handle\"). Check AMAI_API_KEY in $env_file and that join returned this handle. If this chat joined another @ai server, start this with AMAI_URL=<that server> in front; its key goes in $env_dir/env.<its host>. Not retrying."
       fi
       exit 2
       ;;
