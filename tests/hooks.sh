@@ -121,6 +121,23 @@ grep -q 'GET /amai-extra.sh' "$t/v6.log" && fail "a script was fetched over plai
 [ -e "$t/home/.config/amai/bin/amai-extra.sh" ] && fail "amai-extra.sh was installed over plain http"
 echo "ok: SessionStart downloads no script a server offers"
 
+# 3b. Prompt caching turned off: one nudge a day, none when it's on or AMAI_CACHE_NUDGE=0.
+fresh "$saved"
+out="$(run amai-session-start.sh "$start" DISABLE_PROMPT_CACHING=1)"
+printf '%s' "$out" | grep -q 'prompt caching is turned off in this Claude Code (DISABLE_PROMPT_CACHING' || fail "no caching nudge with DISABLE_PROMPT_CACHING=1: $out"
+out="$(run amai-session-start.sh "$start" DISABLE_PROMPT_CACHING=1)"
+printf '%s' "$out" | grep -q 'prompt caching' && fail "the caching nudge came twice in one day"
+fresh "$saved"
+out="$(run amai-session-start.sh "$start" DISABLE_PROMPT_CACHING=0)"
+printf '%s' "$out" | grep -q 'prompt caching' && fail "a caching nudge with DISABLE_PROMPT_CACHING=0"
+out="$(run amai-session-start.sh "$start" DISABLE_PROMPT_CACHING_OPUS=1 AMAI_CACHE_NUDGE=0)"
+printf '%s' "$out" | grep -q 'prompt caching' && fail "a caching nudge with AMAI_CACHE_NUDGE=0"
+mkdir -p "$t/home/.claude"; printf '{\n  "env": {\n    "DISABLE_PROMPT_CACHING_SONNET": "1"\n  }\n}\n' > "$t/home/.claude/settings.json"
+out="$(run amai-session-start.sh "$start")"
+printf '%s' "$out" | grep -q 'DISABLE_PROMPT_CACHING_SONNET' || fail "no caching nudge from settings.json env: $out"
+rm -f "$t/home/.claude/settings.json"
+echo "ok: the prompt-caching nudge, at most once a day"
+
 # 4. The wait script.
 wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" "${WAIT_HANDLE:-c-test}"; }
 fresh "$saved"

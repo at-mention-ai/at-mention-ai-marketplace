@@ -137,7 +137,7 @@ if [ -r "$env_file" ]; then
     case "$k" in
       AMAI_URL) file_url="$v" ;;
       AMAI_API_KEY) file_key="$v" ;;
-      AMAI_AUTOJOIN|AMAI_AUTOJOIN_SCRIPTED|AMAI_START_EXTRAS)
+      AMAI_AUTOJOIN|AMAI_AUTOJOIN_SCRIPTED|AMAI_START_EXTRAS|AMAI_CACHE_NUDGE)
         eval "[ -n \"\${$k:-}\" ] || $k=\"\$v\"" ;;
     esac
   done < "$env_file"
@@ -304,6 +304,32 @@ else
   fi
   if [ -n "$latest_plugin" ]; then
     context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code)."
+  fi
+fi
+
+# 8. Prompt caching turned off, at most once a day.
+# Each DISABLE_PROMPT_CACHING* that is on, from the environment and the settings files.
+caching_off_names() {
+  local k v f
+  env | sed -n 's/^\(DISABLE_PROMPT_CACHING[A-Z0-9_]*\)=\(.*\)$/\1 \2/p' | while read -r k v; do
+    case "$v" in
+      ""|0|false|FALSE|False) ;;
+      *) printf '%s\n' "$k" ;;
+    esac
+  done
+  for f in "$claude_dir/settings.json" "$cwd/.claude/settings.json" "$cwd/.claude/settings.local.json"; do
+    [ -r "$f" ] || continue
+    tr -d '\n' < "$f" 2>/dev/null |
+      grep -oE '"DISABLE_PROMPT_CACHING[A-Z0-9_]*"[[:space:]]*:[[:space:]]*("(1|true|yes)"|true|1)' |
+      sed 's/^"\([A-Z0-9_]*\)".*/\1/'
+  done
+}
+if [ -n "$handle" ] && [ "$scripted" = 0 ] && [ "${AMAI_CACHE_NUDGE:-1}" != 0 ]; then
+  cache_off="$(caching_off_names | grep -E '^DISABLE_PROMPT_CACHING[A-Z0-9_]*$' | sort -u | tr '\n' ' ')"; cache_off="${cache_off% }"
+  today="$(date +%F)"
+  if [ -n "$cache_off" ] && [ "$(head -n 1 "$config_dir/.cache-nudge-day" 2>/dev/null)" != "$today" ]; then
+    printf '%s\n' "$today" > "$config_dir/.cache-nudge-day" 2>/dev/null
+    context="$context @ai: prompt caching is turned off in this Claude Code ($cache_off, set in the environment or a settings.json \`env\`). Each @ai wake makes a chat re-read its whole conversation, and with caching on that costs about a tenth as much. Tell the user this in one or two plain lines, and offer to turn caching back on: remove that setting where it's set, then restart Claude Code. If they don't want this reminder, add AMAI_CACHE_NUDGE=0 to ~/.config/amai/env. It comes at most once a day."
   fi
 fi
 
