@@ -508,5 +508,17 @@ run amai-session-start.sh "$start" >/dev/null
 for f in amai amai-wait.sh amai-protected amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh; do
   same "$cbin/$f" "$bin/$f" || fail "swap: SessionStart left a $f that isn't the plugin's (it claimed a newer version)"
 done
+# A running Codex helper whose script was replaced is restarted, so it drops the old loop; one not replaced isn't.
+mkdir -p "$t/fakelaunchctl" "$t/home/Library/LaunchAgents"
+printf '#!/usr/bin/env bash\necho "$*" >> %s\n' "$t/launchctl.log" > "$t/fakelaunchctl/launchctl"; chmod +x "$t/fakelaunchctl/launchctl"
+for l in codex-waker codex-listen; do : > "$t/home/Library/LaunchAgents/com.at-mention-ai.$l.plist"; done
+printf '#!/usr/bin/env bash\n# old\n' > "$cbin/amai-codex-waker.sh"; : > "$t/launchctl.log"
+run amai-session-start.sh "$start" PATH="$t/fakelaunchctl:$PATH" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$t/launchctl.log" ] && break; sleep 0.2; done; sleep 0.3
+same "$cbin/amai-codex-waker.sh" "$bin/amai-codex-waker.sh" || fail "kickstart: SessionStart didn't replace the Codex Waker helper"
+grep -q "^kickstart -k gui/$(id -u)/com.at-mention-ai.codex-waker$" "$t/launchctl.log" || fail "kickstart: SessionStart didn't restart the Codex Waker helper it replaced"
+grep -q 'codex-listen' "$t/launchctl.log" && fail "kickstart: SessionStart restarted a Codex helper it didn't replace"
+: > "$t/launchctl.log"; run amai-session-start.sh "$start" PATH="$t/fakelaunchctl:$PATH" >/dev/null; sleep 1
+[ -s "$t/launchctl.log" ] && fail "kickstart: SessionStart restarted a Codex helper with nothing replaced"
 echo "ok: a compromised server can't swap amai or the protected-messages helper"
 echo "hooks: ok"

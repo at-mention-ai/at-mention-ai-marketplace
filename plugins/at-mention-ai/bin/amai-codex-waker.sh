@@ -230,7 +230,7 @@ status_helper() {
   local pb
   pb="$(plugin_bin)"
   if [ -n "$pb" ] && [ -f "$pb/amai-codex-waker.sh" ] && ! cmp -s "$pb/amai-codex-waker.sh" "$bin/amai-codex-waker.sh"; then
-    echo "amai-codex-waker: out of date: the Waker helper on this Mac differs from the one the @ai plugin has. To update it, call become_waker and run its install command (the user says \"update the @ai Waker\")."; exit 5
+    echo "amai-codex-waker: out of date: the Waker helper on this Mac differs from the one the @ai plugin has. To update it from the plugin, run: bash ~/.config/amai/bin/amai-codex-waker.sh update && bash ~/.config/amai/bin/amai-codex-waker.sh start (outside the sandbox)."; exit 5
   fi
   if ! launchctl print "gui/$uid/$label" 2>/dev/null | grep -q "state = running"; then
     echo "amai-codex-waker: installed for Codex thread $thread, but not running."; exit 1

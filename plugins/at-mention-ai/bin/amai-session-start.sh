@@ -89,7 +89,7 @@ copy_from_plugin() {
     [ -f "$here/$f" ] || continue
     cmp -s "$here/$f" "$config_dir/bin/$f" && continue
     tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
-    if cp "$here/$f" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f"; then copied=1; else rm -f "$tmp" 2>/dev/null; fi
+    if cp "$here/$f" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f"; then copied=1; replaced="$replaced $f "; else rm -f "$tmp" 2>/dev/null; fi
   done
   [ "$copied" = 1 ] && [ -n "$plugin_version" ] && printf '%s\n' "$plugin_version" > "$config_dir/bin/.plugin-version" 2>/dev/null
   return 0
@@ -107,7 +107,17 @@ for f in amai amai-wait.sh; do
 done
 # Older plugins let the server keep amai current (bin/.amai-from-server, .amai-checked): no more.
 rm -f "$config_dir/bin/.amai-from-server" "$config_dir/bin/.amai-checked" 2>/dev/null
+replaced=""
 copy_from_plugin amai amai-wait.sh amai-protected amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh
+# A Codex helper that's running keeps the loop it started with: restart the ones whose script
+# was just replaced, so the plugin's copy runs now (their LaunchAgents start them again).
+if [ -n "$replaced" ] && [ -z "${AMAI_CONFIG_DIR:-}" ] && command -v launchctl >/dev/null 2>&1; then
+  for pair in "amai-codex-waker.sh:com.at-mention-ai.codex-waker" "amai-codex-listen.sh:com.at-mention-ai.codex-listen"; do
+    case "$replaced" in *" ${pair%%:*} "*) ;; *) continue ;; esac
+    [ -f "$HOME/Library/LaunchAgents/${pair#*:}.plist" ] || continue
+    launchctl kickstart -k "gui/$(id -u)/${pair#*:}" >/dev/null 2>&1 &
+  done
+fi
 
 # Retired protected-messages helpers: plugin 0.3.x (named at-mention) shipped
 # amai-protected with P-256 keys. Nothing may run that crypto, so its copies go;
