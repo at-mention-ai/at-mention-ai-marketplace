@@ -47,6 +47,7 @@
 #   3  the conversation has left (409): join again
 #   4  another client error this script can't fix by retrying, including @ai's
 #      own 403 (a JSON body with "error": this chat may not wait on that handle)
+#      and an AMAI_URL on plain http:// for a host that isn't this computer
 #   5  any other HTTP 403 (HTML or empty): a network proxy (a cloud allowlist)
 #      blocks the host; allow it, restart
 #   6  the agent this script waits on was taken by another chat (or this one took
@@ -83,7 +84,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.81 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.82 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -266,6 +267,54 @@ tried_urls=" ${AMAI_URL%/} "
 base="${AMAI_URL:-$DEFAULT_URL}"
 base="${base%/}"
 
+# --- amai-url-check ---
+# Prints curl's --proto value (=https, or =http for this computer: 127.0.0.1,
+# localhost or [::1]) when $1 is safe to send a key to or fetch a script from;
+# returns 1 otherwise. Rejects "@" (userinfo can hide another host behind
+# localhost) and backslashes in the authority.
+amai_url_proto() {
+  local u auth port
+  u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$u" in
+    https://*)
+      auth="${u#https://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in ''|*[[:space:]]*) return 1 ;; esac
+      printf '%s' '=https'
+      return 0
+      ;;
+    http://*)
+      auth="${u#http://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in *@*) return 1 ;; esac
+      case "$auth" in
+        localhost|127.0.0.1|'[::1]') printf '%s' '=http'; return 0 ;;
+        localhost:*) port="${auth#localhost:}" ;;
+        127.0.0.1:*) port="${auth#127.0.0.1:}" ;;
+        '[::1]':*) port="${auth#??????}" ;;
+        *) return 1 ;;
+      esac
+      case "$port" in ''|*[!0-9]*) return 1 ;; *) printf '%s' '=http'; return 0 ;; esac
+      ;;
+  esac
+  return 1
+}
+amai_unsafe_url_message() {
+  local raw="$1" src="${2:-}" shown
+  shown="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9:/._~%?&=+@[]-' | cut -c1-200)"
+  printf 'refusing to send the @ai key to %s%s: only https:// is allowed, or http:// for this computer (127.0.0.1, localhost or [::1]). Change AMAI_URL to https://.' "$shown" "${src:+ (from $src)}"
+}
+# --- /amai-url-check ---
+
+if ! proto="$(amai_url_proto "$base")"; then
+  url_src="AMAI_URL"
+  [ "$base" = "${file_url%/}" ] && url_src="$env_file"
+  echo "amai-wait: $(amai_unsafe_url_message "$base" "$url_src") Not retrying."
+  exit 4
+fi
+
 # The script's own wait key (own-key). Always under ~/.config/amai: no setting moves it.
 sha256_of() { # of stdin
   if command -v shasum >/dev/null 2>&1; then shasum -a 256
@@ -350,15 +399,19 @@ set_url
 # The server saved in the next ~/.config/amai/env.* file not tried yet, with
 # that file's own key (see "Started with no server named" above). 1 when none is left.
 other_server() {
-  local f
+  local f next_proto
   while [ -n "$other_envs" ]; do
     f="${other_envs%%$'\n'*}"; other_envs="${other_envs#*$'\n'}"
     read_env "$f"
     [ -n "$file_url" ] && [ -n "$file_key" ] || continue
     case "$tried_urls" in *" ${file_url%/} "*) continue ;; esac
     tried_urls="$tried_urls${file_url%/} "
+    if ! next_proto="$(amai_url_proto "${file_url%/}")"; then
+      echo "amai-wait: $(amai_unsafe_url_message "${file_url%/}" "$f")"
+      continue
+    fi
     echo "amai-wait: $base doesn't know \"$handle\"; trying ${file_url%/}, saved in $f."
-    env_file="$f"; base="${file_url%/}"; api_key="$file_key"
+    env_file="$f"; base="${file_url%/}"; api_key="$file_key"; proto="$next_proto"
     reached=""; fast_fails_only=1; connect_from=$SECONDS
     set_url
     return 0
@@ -375,9 +428,9 @@ poll() {
     escaped="${api_key//\\/\\\\}"
     escaped="${escaped//\"/\\\"}"
     printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-      curl -sS --config - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
+      curl -sS --proto "$proto" --config - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
   else
-    curl -sS --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
+    curl -sS --proto "$proto" --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
   fi
 }
 

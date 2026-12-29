@@ -13,6 +13,8 @@
 # group when Claude Code quits. Never fails: every path exits 0.
 
 set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/amai-url.sh" || exit 0
 input="$(cat 2>/dev/null || true)"
 session_id="$(printf '%s' "$input" | tr -d '\n' | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
 [ -n "$session_id" ] || exit 0
@@ -41,6 +43,12 @@ if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMA
 base="${AMAI_URL:-}"; base="${base%/}"
 key="${AMAI_API_KEY:-}"
 [ -n "$base" ] && [ -n "$key" ] || exit 0
+if ! proto="$(amai_url_proto "$base")"; then
+  url_src="AMAI_URL"
+  [ "$base" = "${file_url%/}" ] && url_src="$env_file"
+  echo "amai-session-end: $(amai_unsafe_url_message "$base" "$url_src")" >&2
+  exit 0
+fi
 
 escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
 detached() {
@@ -51,7 +59,7 @@ detached() {
 }
 (
   printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-    detached curl -sS --config - --max-time 5 -X POST -H 'Content-Type: application/json' \
+    detached curl -sS --proto "$proto" --config - --max-time 5 -X POST -H 'Content-Type: application/json' \
       --data-binary "{\"as\":\"$handle\"}" "$base/api/v1/leave" >/dev/null 2>&1
 ) </dev/null >/dev/null 2>&1 &
 exit 0

@@ -76,6 +76,7 @@ json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"
 
 config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
 here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/amai-url.sh" || exit 0
 
 # 1. Stable copies of the scripts.
 # Whether version $1 is at least $2 (dotted numbers).
@@ -209,6 +210,14 @@ if [ "$key_elsewhere" = 1 ] && [ "$scripted" = 0 ]; then
   rename_note="${rename_note:+$rename_note }@ai: AMAI_URL in this session's environment ($(shown "$base")) isn't the server the key in $env_file was saved for ($(shown "${file_url%/}")), so this conversation didn't join @ai and the key wasn't sent. If the user asks for @ai, tell them in plain words: set AMAI_API_KEY for that server too, or remove AMAI_URL from the environment (a project's .claude/settings.json env can set it)."
 fi
 [ -n "$base" ] && [ -n "$key" ] || finish_early
+if ! proto="$(amai_url_proto "$base")"; then
+  if [ "$scripted" = 0 ]; then
+    url_src="AMAI_URL"
+    [ "$base" = "${file_url%/}" ] && url_src="$env_file"
+    rename_note="${rename_note:+$rename_note }@ai: $(amai_unsafe_url_message "$base" "$url_src")"
+  fi
+  finish_early
+fi
 [ "$scripted" = 1 ] && [ "${AMAI_AUTOJOIN_SCRIPTED:-0}" != "1" ] && exit 0
 
 # 3. Join.
@@ -237,7 +246,7 @@ body="$body}"
 escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
 join_once() {
   printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-    curl -sS --config - --max-time "$1" -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$body" "$base/api/v1/join" 2>/dev/null
+    curl -sS --proto "$proto" --config - --max-time "$1" -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$body" "$base/api/v1/join" 2>/dev/null
 }
 # A slow answer isn't a failed join: the server may have finished it after
 # curl gave up. Asking again with the same session id (or handle) gets that
@@ -296,7 +305,7 @@ else
   held=""
   if [ "$(field source)" = "compact" ]; then
     held="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-      curl -sS --config - --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary "{\"as\":\"$handle\"}" "$base/api/v1/me" 2>/dev/null |
+      curl -sS --proto "$proto" --config - --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary "{\"as\":\"$handle\"}" "$base/api/v1/me" 2>/dev/null |
       tr -d '\n' | sed -n 's/.*"agent"[[:space:]]*:[[:space:]]*"@\([a-z0-9-]*\)".*/\1/p' | head -n 1)"
   fi
   if [ -n "$held" ]; then

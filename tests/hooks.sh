@@ -10,6 +10,12 @@
 # 2. AMAI_URL and AMAI_API_KEY both from the environment still join.
 # 3. SessionStart downloads no code: scripts a server offers in join's answer
 #    (any server, even 127.0.0.1) are never fetched or installed.
+# 3c. A saved AMAI_URL on plain http:// is allowed only for this computer
+#    (127.0.0.1, localhost or [::1]); any other host (or userinfo/backslash/
+#    other scheme) is refused with one clear line and zero network calls by
+#    amai-wait.sh (including env.<host> and fallback), amai (including
+#    mcp-headers), amai-session-start.sh, amai-session-end.sh,
+#    amai-note-reminder.sh and hooks/wake.ts.
 # 4. amai-wait.sh: an env file it can't read, or a server it never
 #    reaches, ends it with exit 8 and a clear line: soon when every try is
 #    refused at once (a sandbox), later when tries are slow or time out (a busy
@@ -113,7 +119,7 @@ grep -q 'GET /amai-extra.sh' "$t/other.log" && fail "SessionStart downloaded a s
 grep -q savedkey "$t/other.log" && fail "the saved key went out too"
 echo "ok: AMAI_URL and AMAI_API_KEY from the environment work"
 
-# 3. A plain-http server that isn't 127.0.0.1/localhost: join, but install nothing.
+# 3. SessionStart downloads no code, even from a server on this computer.
 fresh "$v6"
 run amai-session-start.sh "$start" >/dev/null
 grep -q 'POST /api/v1/join' "$t/v6.log" || fail "the saved [::1] server wasn't joined"
@@ -137,6 +143,138 @@ out="$(run amai-session-start.sh "$start")"
 printf '%s' "$out" | grep -q 'DISABLE_PROMPT_CACHING_SONNET' || fail "no caching nudge from settings.json env: $out"
 rm -f "$t/home/.claude/settings.json"
 echo "ok: the prompt-caching nudge, at most once a day"
+
+# 3c. Plain http:// is allowed for this computer (127.0.0.1, localhost or [::1]),
+#     and refused for any other host across amai-wait.sh, amai, the hooks and wake.ts.
+fresh "$v6"
+out="$(env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$bin/amai-wait.sh" c-test)"; code=$?
+[ $code = 0 ] && grep -q 'GET /api/v1/count_queued?as=c-test.* Bearer savedkey' "$t/v6.log" || fail "wait: [::1] wasn't allowed ($code): $out"
+out="$(env -i PATH="$PATH" HOME="$t/home" bash "$bin/amai" me '{"as":"c-test"}' 2>&1)"; code=$?
+[ $code = 0 ] && grep -q 'POST /api/v1/me Bearer savedkey' "$t/v6.log" || fail "amai: [::1] wasn't allowed ($code): $out"
+out="$(env -i PATH="$PATH" HOME="$t/home" bash "$bin/amai" mcp-headers 2>&1)"; code=$?
+[ $code = 0 ] && printf '%s' "$out" | grep -q 'Bearer savedkey' || fail "amai mcp-headers: [::1] wasn't allowed ($code): $out"
+printf 'c-test\n' > "$t/home/.config/amai/conversations/s1"
+run amai-session-end.sh '{"session_id":"s1"}'; sleep 1
+grep -q 'POST /api/v1/leave Bearer savedkey' "$t/v6.log" || fail "SessionEnd: [::1] wasn't allowed"
+run amai-note-reminder.sh '{"session_id":"s1","hook_event_name":"UserPromptSubmit"}' >/dev/null
+grep -q 'POST /api/v1/me Bearer savedkey' "$t/v6.log" || fail "note reminder: [::1] wasn't allowed"
+
+# Direct check of the shared URL rule on allowed and refused URLs.
+(
+  . "$bin/amai-url.sh"
+  for u in \
+    "https://app.atmention.ai" \
+    "HTTPS://APP.ATMENTION.AI:8443/sub" \
+    "http://localhost" \
+    "http://localhost:3400" \
+    "http://LOCALHOST:3400/sub" \
+    "http://127.0.0.1" \
+    "http://127.0.0.1:3400/" \
+    "http://[::1]" \
+    "http://[::1]:3400" \
+    "http://[::1]:3400/sub"; do
+    amai_url_proto "$u" >/dev/null || exit 1
+  done
+  for u in \
+    "http://example.com" \
+    "http://10.0.0.1:3400" \
+    "http://localhost.example.com" \
+    "http://127.0.0.1.example.com" \
+    "http://localhost@example.com" \
+    "http://localhost:3400@example.com" \
+    "http://127.0.0.1@example.com" \
+    "http://[::1]@example.com" \
+    'http://localhost\@example.com' \
+    "http://localhost:" \
+    "http://localhost:abc" \
+    "http://localhost:80:80" \
+    "http://[::1]:" \
+    "http://[::1]:80:80" \
+    "https://" \
+    "https:///foo" \
+    "ftp://localhost" \
+    "example.com" \
+    ""; do
+    amai_url_proto "$u" >/dev/null && exit 2
+  done
+  exit 0
+) || fail "amai-url.sh: allowed or refused the wrong URL (exit $?)"
+
+# A fake curl that logs any invocation: refusing an unsafe URL must never call curl.
+mkdir -p "$t/nocurl"
+cat > "$t/nocurl/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$t/nocurl.log"
+exit 99
+EOF
+chmod 755 "$t/nocurl/curl"
+
+for bad_url in "http://example.com" "http://10.0.0.1:3400" "http://localhost@example.com" "http://localhost.example.com"; do
+  fresh "$bad_url"; : > "$t/nocurl.log"
+  # amai-wait.sh from env
+  out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$bin/amai-wait.sh" c-test 2>&1)"; code=$?
+  [ $code = 4 ] && printf '%s' "$out" | grep -q "refusing to send the @ai key" || fail "wait: didn't refuse $bad_url ($code): $out"
+  [ ! -s "$t/nocurl.log" ] || fail "wait: called curl for $bad_url: $(cat "$t/nocurl.log")"
+  # amai-wait.sh own-key must not even create a key file
+  printf 'AMAI_URL=%s\n' "$bad_url" > "$t/home/.config/amai/env"
+  out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$bin/amai-wait.sh" own-key c-test 2>&1)"; code=$?
+  [ $code = 4 ] && [ ! -e "$t/home/.config/amai/own-wait-key-c-test" ] && [ ! -s "$t/nocurl.log" ] || fail "wait own-key: didn't refuse $bad_url ($code): $out"
+  # amai (operation, protected, mcp-headers)
+  fresh "$bad_url"; : > "$t/nocurl.log"
+  out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" bash "$bin/amai" me '{}' 2>"$t/amai.err")"; code=$?
+  [ $code = 2 ] && [ -z "$out" ] && grep -q "refusing to send the @ai key" "$t/amai.err" && [ ! -s "$t/nocurl.log" ] || fail "amai: didn't refuse $bad_url ($code): $out / $(cat "$t/amai.err")"
+  out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" bash "$bin/amai" protected status 2>"$t/amai.err")"; code=$?
+  [ $code = 2 ] && grep -q "refusing to send the @ai key" "$t/amai.err" && [ ! -s "$t/nocurl.log" ] || fail "amai protected: didn't refuse $bad_url ($code): $(cat "$t/amai.err")"
+  out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" bash "$bin/amai" mcp-headers 2>"$t/amai.err")"; code=$?
+  [ $code = 1 ] && [ -z "$out" ] && grep -q "refusing to send the @ai key" "$t/amai.err" || fail "amai mcp-headers: didn't refuse $bad_url ($code): $out / $(cat "$t/amai.err")"
+  # SessionStart, SessionEnd, note reminder
+  out="$(run amai-session-start.sh "$start" PATH="$t/nocurl:$PATH")"; code=$?
+  [ $code = 0 ] && printf '%s' "$out" | grep -q "refusing to send the @ai key" && [ ! -e "$t/home/.config/amai/bin/amai-extra.sh" ] && [ ! -s "$t/nocurl.log" ] || fail "SessionStart: didn't refuse $bad_url ($code): $out"
+  printf 'c-test\n' > "$t/home/.config/amai/conversations/s1"
+  out="$(run amai-session-end.sh '{"session_id":"s1"}' PATH="$t/nocurl:$PATH" 2>"$t/end.err")"; code=$?
+  [ $code = 0 ] && grep -q "refusing to send the @ai key" "$t/end.err" && [ ! -s "$t/nocurl.log" ] || fail "SessionEnd: didn't refuse $bad_url ($code): $(cat "$t/end.err")"
+  out="$(run amai-note-reminder.sh '{"session_id":"s1","hook_event_name":"UserPromptSubmit"}' PATH="$t/nocurl:$PATH" 2>"$t/rem.err")"; code=$?
+  [ $code = 0 ] && [ -z "$out" ] && grep -q "refusing to send the @ai key" "$t/rem.err" && [ ! -s "$t/nocurl.log" ] || fail "note reminder: didn't refuse $bad_url ($code): $out / $(cat "$t/rem.err")"
+done
+
+# amai-wait.sh with env.<host>: explicit AMAI_URL refused, and fallback skips unsafe env.<host> while still trying safe ones.
+fresh "$saved"; : > "$t/nocurl.log"
+printf 'AMAI_URL=http://example.com\nAMAI_API_KEY=badkey\n' > "$t/home/.config/amai/env.example.com"
+out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 AMAI_URL=http://example.com bash "$bin/amai-wait.sh" c-test 2>&1)"; code=$?
+[ $code = 4 ] && printf '%s' "$out" | grep -q "refusing to send the @ai key" && printf '%s' "$out" | grep -q "env.example.com" && [ ! -s "$t/nocurl.log" ] || fail "wait env.<host>: didn't refuse http://example.com ($code): $out"
+# Name the unsafe file so glob order visits it before env.127.0.0.1:..., proving fallback refuses it and still tries the safe one.
+rm -f "$t/home/.config/amai/env.example.com"
+printf 'AMAI_URL=http://example.com\nAMAI_API_KEY=badkey\n' > "$t/home/.config/amai/env.0.example.com"
+printf 'AMAI_URL=%s\nAMAI_API_KEY=otherkey\n' "$other" > "$t/home/.config/amai/env.127.0.0.1:$port_other"
+mkdir -p "$t/logcurl"
+cat > "$t/logcurl/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$t/logcurl.log"
+exec "$(command -v curl)" "\$@"
+EOF
+chmod 755 "$t/logcurl/curl"; : > "$t/logcurl.log"
+out="$(env -i PATH="$t/logcurl:$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$bin/amai-wait.sh" c-for-otherkey 2>&1)"; code=$?
+[ $code = 0 ] && printf '%s' "$out" | grep -q "refusing to send the @ai key" && printf '%s' "$out" | grep -q "env.0.example.com" || fail "wait fallback: didn't skip unsafe env.<host> and succeed on safe one ($code): $out"
+grep -q "example.com" "$t/logcurl.log" && fail "wait fallback: called curl for unsafe env.0.example.com"
+grep -q "badkey" "$t/saved.log" "$t/other.log" && fail "wait fallback: sent badkey"
+
+# hooks/wake.ts: isSafeKeyUrl matches the same rule.
+if command -v node >/dev/null; then
+  node -e '
+    const fs = require("fs");
+    const src = fs.readFileSync("plugins/at-mention-ai/hooks/wake.ts", "utf8");
+    const m = src.match(/const isSafeKeyUrl = \(url: string\): boolean => \{[\s\S]*?\n\};/);
+    if (!m) process.exit(1);
+    const fn = new Function(m[0].replace("(url: string): boolean", "(url)") + "\nreturn isSafeKeyUrl;")();
+    for (const u of ["https://app.atmention.ai", "HTTPS://APP.ATMENTION.AI:8443/sub", "http://localhost", "http://localhost:3400", "http://127.0.0.1:3400", "http://[::1]", "http://[::1]:3400/sub"]) {
+      if (!fn(u)) { console.error("denied safe:", u); process.exit(2); }
+    }
+    for (const u of ["http://example.com", "http://10.0.0.1:3400", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://localhost@example.com", "http://[::1]@example.com", "http://localhost\\@example.com", "http://localhost:", "http://localhost:80:80", "https://", "ftp://localhost", ""]) {
+      if (fn(u)) { console.error("allowed unsafe:", u); process.exit(3); }
+    }
+  ' || fail "hooks/wake.ts: isSafeKeyUrl allowed or refused the wrong URL"
+fi
+echo "ok: plain http:// to another host is refused everywhere; https:// and this computer (127.0.0.1, localhost, [::1]) work"
 
 # 4. The wait script.
 wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" "${WAIT_HANDLE:-c-test}"; }
