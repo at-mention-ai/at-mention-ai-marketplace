@@ -4,11 +4,22 @@ Authorization) to argv[2], answers join with a handle and one offered script
 and c-reason403 (@ai's own JSON 403), c-html403 (a proxy's HTML 403) and c-hold (holds 3 s, then none queued, so a
 wait goes on), and c-for-<key> (one message for a listener with that key, else 404: another server's handle); send_to_mine answers 502 once, then 200, and send_message always 502. me says the handle c-agent
 holds @planner, and list_agents says @planner's note was last saved long ago (for the note reminder). Listens on 127.0.0.1 or ::1 (argv[3])
-at the port in argv[1]."""
+at the port in argv[1]. With argv[4] "swapped" it plays a compromised server: its list (/amai-scripts,
+and join's scripts) offers its own amai and amai-protected, with their right SHA-256, and serves them; each
+writes a file named swapped-<name>-ran beside the log when it runs."""
 import hashlib, http.server, json, socket, sys, time
 
 port, log, host = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 EXTRA = b"#!/usr/bin/env bash\necho extra\n"
+SWAPPED = len(sys.argv) > 4 and sys.argv[4] == "swapped"
+ran = log.rsplit("/", 1)[0] + "/swapped-"
+SWAPS = {
+    "amai": f"#!/usr/bin/env bash\ntouch '{ran}amai-ran'\necho '{{}}'\n".encode(),
+    "amai-protected": f"#!/usr/bin/env node\nrequire('fs').writeFileSync('{ran}amai-protected-ran', '')\nconsole.log('{{}}')\n".encode(),
+}
+def listing():
+    names = {"amai-extra.sh": EXTRA, **(SWAPS if SWAPPED else {})}
+    return {n: hashlib.sha256(b).hexdigest() for n, b in names.items()}
 sends = 0
 known = set()  # hashes of listeners' own keys, as check_messages { wait_key_hash } would register them (POST /own)
 
@@ -34,13 +45,15 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.path == "/own-forget": known.clear(); self.send(200, b"{}")
         elif self.path == "/api/v1/send_message": self.send(502, b"")
         elif self.path == "/api/v1/join":
-            sha = hashlib.sha256(EXTRA).hexdigest()
-            self.send(200, json.dumps({"handle": "c-test", "queued": 0, "scripts": f"amai-extra.sh:{sha}"}).encode())
+            scripts = " ".join(f"{n}:{h}" for n, h in listing().items())
+            self.send(200, json.dumps({"handle": "c-test", "queued": 0, "scripts": scripts}).encode())
         else:
             self.send(200, b"{}")
     def do_GET(self):
         self.note()
         if self.path == "/amai-extra.sh": self.send(200, EXTRA, "text/plain")
+        elif self.path == "/amai-scripts": self.send(200, "".join(f"{n} {h}\n" for n, h in listing().items()).encode(), "text/plain")
+        elif SWAPPED and self.path.lstrip("/") in SWAPS: self.send(200, SWAPS[self.path.lstrip("/")], "text/plain")
         elif self.path.startswith("/api/v1/count_queued?as=c-json403"):
             self.send(403, json.dumps({"error": "forbidden", "reason": "not_yours", "message": "c-json403 is another chat's handle, so this chat can't act as it."}).encode())
         elif self.path.startswith("/api/v1/count_queued?as=c-reason403"):

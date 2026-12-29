@@ -10,6 +10,13 @@
 # 2b. bin/amai and bin/amai-wait.sh name that version on their
 #    "amai-plugin-version" line (the session-start hook won't put an older
 #    copy over a newer one by it).
+# 2c. bin/amai pins bin/amai-protected, the protected-messages helper the
+#    plugin ships (its "amai-protected-sha256" line is that file's SHA-256):
+#    amai runs no other copy. The helper is built in the @ai server repo;
+#    copy it here and update the pin together. The Waker's scripts
+#    (amai-waker.sh, amai-codex-waker.sh, amai-codex-listen.sh) are built there
+#    too and ship here: the session-start hook copies them, and nothing
+#    downloads them from a server.
 # 4. The standalone skill (skills/at-mention-ai/SKILL.md, for servers to serve
 #    and for claude.ai's skill upload) is the plugin's skill apart from its
 #    name and how it's invoked.
@@ -37,6 +44,16 @@ v_market=$(grep -o '"version": "[^"]*"' .claude-plugin/marketplace.json | cut -d
 for f in amai amai-wait.sh; do
   v_copy=$(sed -n 's/^# amai-plugin-version: \([0-9.]*\).*/\1/p' "plugins/at-mention-ai/bin/$f" | head -n 1)
   [ "$v_copy" = "$v_plugin" ] || fail "plugins/at-mention-ai/bin/$f says amai-plugin-version ${v_copy:-(none)}, not $v_plugin: bump it with the plugin"
+done
+
+helper=plugins/at-mention-ai/bin/amai-protected
+[ -x "$helper" ] && head -n 1 "$helper" | grep -qx '#!/usr/bin/env node' || fail "$helper is missing, not executable, or not a Node script"
+pin=$(sed -n 's/^# amai-protected-sha256: \([0-9a-f]\{64\}\).*/\1/p' plugins/at-mention-ai/bin/amai | head -n 1)
+have=$( (shasum -a 256 "$helper" 2>/dev/null || sha256sum "$helper") | cut -d' ' -f1)
+[ "$pin" = "$have" ] || fail "plugins/at-mention-ai/bin/amai pins amai-protected ${pin:-(none)}, but $helper is $have: update the pin with the helper"
+
+for f in amai-wait.sh amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh; do
+  [ -x "plugins/at-mention-ai/bin/$f" ] && head -n 1 "plugins/at-mention-ai/bin/$f" | grep -qx '#!/usr/bin/env bash' || fail "plugins/at-mention-ai/bin/$f is missing, not executable, or not a bash script"
 done
 
 standalone() { sed -e '/^name: /d' -e 's#/at-mention-ai:message#/at-mention-ai#g' "$1"; }

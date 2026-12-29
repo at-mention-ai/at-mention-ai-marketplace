@@ -15,7 +15,7 @@
 # model), as any message's text does. Nothing is logged. When there is nothing
 # to open (no `sealed` in the answer: protection off, or this computer isn't
 # paired) it prints nothing. When the helper can't run (no helper, no Node.js
-# for it, offline, a copy the server doesn't list), the answer goes back with
+# for it, offline, no copy matching the one amai pins), the answer goes back with
 # its ciphertext taken out (if Node.js is there to do it), so the session
 # gets the server's placeholders, which say what to do. Never fails the tool
 # call: every path exits 0.

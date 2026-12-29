@@ -3,14 +3,16 @@
 #
 # Claude Code runs it at the start of every conversation with the hook's JSON
 # on stdin (session_id, source, cwd). It:
-#   1. Copies the plugin's scripts to ~/.config/amai/bin/ when they differ, so
-#      the skill and permission rules can name a path that survives plugin
-#      updates (plugin files move on update). Never an older plugin's over a
-#      newer one's (bin/.plugin-version says which plugin copied them last,
-#      and each copy's "amai-plugin-version" line which plugin it came from: a
-#      session still running the old plugin would otherwise put its copies
-#      back), and never over an amai the server listed (bin/.amai-from-server):
-#      that one is kept current from the server (step 4, and amai itself).
+#   1. Copies the plugin's scripts to ~/.config/amai/bin/ whenever their bytes
+#      differ, so the skill and permission rules can name a path that survives
+#      plugin updates (plugin files move on update): amai, amai-wait.sh,
+#      amai-protected (the protected-messages helper, which holds the account's
+#      key) and the Waker's scripts (amai-waker.sh, amai-codex-waker.sh,
+#      amai-codex-listen.sh). What a copy says about itself never counts: any
+#      difference from the plugin's file is replaced. Only an older plugin's
+#      session doesn't copy (bin/.plugin-version, which only this hook writes,
+#      says which plugin copied them last). All of this code comes only with
+#      the plugin: this hook downloads none.
 #      Plugins before 0.4.33 copy theirs over unconditionally, through
 #      bin/<name>.new: those are made read-only directories, so their copy
 #      fails and the current scripts stay.
@@ -49,13 +51,8 @@
 #      on failure, one line saying why: the key was refused, or the server
 #      didn't answer in time (so it may have joined: the model can ask). The server's extensions
 #      may add to it (`start_context` in the join answer);
-#      AMAI_START_EXTRAS=0 leaves that out. Scripts they offer (`scripts`:
-#      "name:sha256 …") are downloaded to ~/.config/amai/bin/ when missing or
-#      changed (over HTTPS only, or from this computer), and kept only if the SHA-256 matches. So are amai (the copy in
-#      ~/.config/amai/bin, which then follows the server rather than the
-#      plugin; a server that stops listing it hands it back) and amai-protected, the
-#      protected-messages helper, which the server lists only once the account
-#      has protection on (over HTTPS only, or from this computer). Old copies of it from plugin 0.3.x
+#      AMAI_START_EXTRAS=0 leaves that out. Nothing is downloaded: a `scripts`
+#      field in the answer is ignored. Old copies of the helper from plugin 0.3.x
 #      (P-256, retired) are deleted from Claude Code's plugin cache.
 #   5. Leaves a note (conversations/<session_id>.start: "<handle> <first>",
 #      then what to start first, if the server's `start_first` says) for
@@ -81,27 +78,18 @@ config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 # 1. Stable copies of the scripts.
-sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
 # Whether version $1 is at least $2 (dotted numbers).
 version_ge() { awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m; for (i = 1; i <= k; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 0 }'; }
 plugin_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$here/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
-# The amai in bin/ came from the server (its SHA-256 is the one it listed): leave it to step 4.
-from_server() { [ -f "$config_dir/bin/amai" ] && [ -s "$config_dir/bin/.amai-from-server" ] && [ "$(sum "$config_dir/bin/amai")" = "$(head -n 1 "$config_dir/bin/.amai-from-server")" ]; }
-# The plugin version a copy came from (its "amai-plugin-version" line; none before 0.4.34).
-copy_version() { sed -n 's/^# amai-plugin-version: \([0-9.]*\).*/\1/p' "$1" 2>/dev/null | head -n 1; }
 copy_from_plugin() {
-  local f copied=0 last theirs tmp
+  local f copied=0 last tmp
   last="$(head -n 1 "$config_dir/bin/.plugin-version" 2>/dev/null | tr -cd '0-9.')"
   [ -z "$last" ] || [ -z "$plugin_version" ] || version_ge "$plugin_version" "$last" || return 0
   for f in "$@"; do
     [ -f "$here/$f" ] || continue
-    [ "$f" = amai ] && from_server && continue
     cmp -s "$here/$f" "$config_dir/bin/$f" && continue
-    # Never an older copy over a newer one.
-    theirs="$(copy_version "$config_dir/bin/$f")"
-    [ -n "$theirs" ] && [ -n "$plugin_version" ] && ! version_ge "$plugin_version" "$theirs" && continue
     tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
-    if cp "$here/$f" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f"; then copied=1; else rm -f "$tmp" 2>/dev/null; fi
+    if cp "$here/$f" "$tmp" 2>/dev/null && chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f"; then copied=1; replaced="$replaced $f "; else rm -f "$tmp" 2>/dev/null; fi
   done
   [ "$copied" = 1 ] && [ -n "$plugin_version" ] && printf '%s\n' "$plugin_version" > "$config_dir/bin/.plugin-version" 2>/dev/null
   return 0
@@ -117,11 +105,23 @@ mkdir -p "$config_dir/bin" 2>/dev/null
 for f in amai amai-wait.sh; do
   [ -d "$config_dir/bin/$f.new" ] || { rm -f "$config_dir/bin/$f.new" 2>/dev/null; mkdir -m 555 "$config_dir/bin/$f.new" 2>/dev/null; }
 done
-copy_from_plugin amai amai-wait.sh
+# Older plugins let the server keep amai current (bin/.amai-from-server, .amai-checked): no more.
+rm -f "$config_dir/bin/.amai-from-server" "$config_dir/bin/.amai-checked" 2>/dev/null
+replaced=""
+copy_from_plugin amai amai-wait.sh amai-protected amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh
+# A Codex helper that's running keeps the loop it started with: restart the ones whose script
+# was just replaced, so the plugin's copy runs now (their LaunchAgents start them again).
+if [ -n "$replaced" ] && [ -z "${AMAI_CONFIG_DIR:-}" ] && command -v launchctl >/dev/null 2>&1; then
+  for pair in "amai-codex-waker.sh:com.at-mention-ai.codex-waker" "amai-codex-listen.sh:com.at-mention-ai.codex-listen"; do
+    case "$replaced" in *" ${pair%%:*} "*) ;; *) continue ;; esac
+    [ -f "$HOME/Library/LaunchAgents/${pair#*:}.plist" ] || continue
+    launchctl kickstart -k "gui/$(id -u)/${pair#*:}" >/dev/null 2>&1 &
+  done
+fi
 
 # Retired protected-messages helpers: plugin 0.3.x (named at-mention) shipped
 # amai-protected with P-256 keys. Nothing may run that crypto, so its copies go;
-# the current helper comes from the server (below, or `amai protected`).
+# the current helper is this plugin's (copied above).
 claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 for old in "$claude_dir"/plugins/cache/*/at-mention/*/bin/amai-protected; do
   [ -f "$old" ] && rm -f "$old" 2>/dev/null
@@ -303,54 +303,8 @@ else
     context="$context This conversation was just compacted and holds @$held: if the work before it holds anything worth keeping, save it in @$held's note now with save_agent (take_on_agent { name: \"$held\" } first for the note and its version)."
   fi
   if [ -n "$latest_plugin" ]; then
-    context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code). ~/.config/amai/bin/amai updates itself from the server, so it works straight away."
+    context="$context A newer @ai plugin is out ($latest_plugin; this session runs ${plugin_version:-an older one}). Tell the user in one line and offer to update it: run \`claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai\`, then they type /reload-plugins (or restart Claude Code)."
   fi
-fi
-
-# Scripts the server offers: fetched when missing or changed, kept only if the SHA-256 matches.
-# Every one comes only over HTTPS (or from this computer itself).
-# amai-protected (the protected-messages helper, Node) is listed only for an
-# account with protection on, and must start #!/usr/bin/env node; amai must
-# start #!/usr/bin/env bash.
-scripts="$(printf '%s' "$answer" | tr -d '\n' | sed -n 's/.*"scripts"[[:space:]]*:[[:space:]]*"\([a-z0-9.: -]*\)".*/\1/p' | head -n 1)"
-amai_listed=0
-for s in $scripts; do
-  f="${s%%:*}"; want="${s#*:}"
-  printf '%s' "$f" | grep -Eq '^(amai|amai-[a-z0-9-]+\.sh|amai-protected)$' || continue
-  [ "$f" = amai-wait.sh ] && continue
-  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || continue
-  if [ "$f" = amai ]; then
-    amai_listed=1
-    # Already the listed copy: the server vouches for it from now on.
-    if [ -f "$config_dir/bin/amai" ] && [ "$(sum "$config_dir/bin/amai")" = "$want" ]; then
-      printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; continue
-    fi
-  fi
-  [ -f "$config_dir/bin/$f" ] && [ "$(sum "$config_dir/bin/$f")" = "$want" ] && continue
-  # Over HTTPS only (or from this computer), whichever script.
-  case "$base" in
-    http://*@*) continue ;;  # "@" can hide another host behind localhost
-    https://*) proto='=https' ;;
-    http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
-    *) continue ;;
-  esac
-  # amai and the protected-messages helper: the right kind of script, too.
-  shebang=""; limit=3
-  [ "$f" = amai-protected ] && { shebang='#!/usr/bin/env node'; limit=8; }
-  [ "$f" = amai ] && { shebang='#!/usr/bin/env bash'; limit=8; }
-  tmp="$(mktemp "$config_dir/bin/.$f.XXXXXX" 2>/dev/null)" || continue
-  if curl -fsS --proto "$proto" --max-time "$limit" "$base/$f" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] &&
-     { [ -z "$shebang" ] || head -n 1 "$tmp" | grep -qx "$shebang"; }; then
-    chmod 755 "$tmp" && mv -f "$tmp" "$config_dir/bin/$f" &&
-      { [ "$f" = amai ] && printf '%s\n' "$want" > "$config_dir/bin/.amai-from-server" 2>/dev/null; true; }
-  fi
-  rm -f "$tmp" 2>/dev/null
-done
-
-# A server that answered but doesn't list amai (any longer): the plugin's copy again.
-if [ -n "$handle" ] && [ "$amai_listed" = 0 ] && [ -f "$config_dir/bin/.amai-from-server" ]; then
-  rm -f "$config_dir/bin/.amai-from-server" 2>/dev/null
-  copy_from_plugin amai
 fi
 
 context="$rename_note${rename_note:+ }$context"
