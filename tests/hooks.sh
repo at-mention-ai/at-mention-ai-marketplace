@@ -8,7 +8,8 @@
 #    an AMAI_URL from the environment naming another server gets no key, and
 #    nothing is installed from it (SessionStart, SessionEnd, the note reminder).
 # 2. AMAI_URL and AMAI_API_KEY both from the environment still join.
-# 3. Scripts the server offers come only over HTTPS or from 127.0.0.1/localhost.
+# 3. SessionStart downloads no code: scripts a server offers in join's answer
+#    (any server, even 127.0.0.1) are never fetched or installed.
 # 4. amai-wait.sh: an env file it can't read, or a server it never
 #    reaches, ends it with exit 8 and a clear line: soon when every try is
 #    refused at once (a sandbox), later when tries are slow or time out (a busy
@@ -48,7 +49,9 @@
 #    key: whatever amai and amai-protected it lists (with their right SHA-256),
 #    SessionStart, `amai protected` and amai's other operations keep and run
 #    only the plugin's own copies. A helper someone else put in ~/.config/amai/bin
-#    never runs.
+#    never runs. A copy in ~/.config/amai/bin that differs from the plugin's
+#    (whatever version it claims) is replaced at the next session start, the
+#    Waker's scripts included.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -105,7 +108,8 @@ fresh "$saved"
 out="$(run amai-session-start.sh "$start" AMAI_URL="$other" AMAI_API_KEY=envkey)"
 grep -q 'POST /api/v1/join Bearer envkey' "$t/other.log" || fail "AMAI_URL and AMAI_API_KEY from the environment didn't join"
 printf '%s' "$out" | grep -q 'joined as c-test' || fail "no join context: $out"
-[ -x "$t/home/.config/amai/bin/amai-extra.sh" ] || fail "a 127.0.0.1 server's script wasn't installed"
+grep -q 'GET /amai-extra.sh' "$t/other.log" && fail "SessionStart downloaded a script the server offered"
+[ -e "$t/home/.config/amai/bin/amai-extra.sh" ] && fail "SessionStart installed a script the server offered"
 grep -q savedkey "$t/other.log" && fail "the saved key went out too"
 echo "ok: AMAI_URL and AMAI_API_KEY from the environment work"
 
@@ -115,7 +119,7 @@ run amai-session-start.sh "$start" >/dev/null
 grep -q 'POST /api/v1/join' "$t/v6.log" || fail "the saved [::1] server wasn't joined"
 grep -q 'GET /amai-extra.sh' "$t/v6.log" && fail "a script was fetched over plain http from a server that isn't 127.0.0.1/localhost"
 [ -e "$t/home/.config/amai/bin/amai-extra.sh" ] && fail "amai-extra.sh was installed over plain http"
-echo "ok: offered scripts only over https or from this computer"
+echo "ok: SessionStart downloads no script a server offers"
 
 # 4. The wait script.
 wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" "${WAIT_HANDLE:-c-test}"; }
@@ -496,5 +500,13 @@ cache="$t/home/.claude/plugins/cache/at-mention-ai/at-mention-ai/0.0.1/bin"; mkd
 printf '#!/usr/bin/env node\n' > "$cbin/amai-protected"
 ab CLAUDE_CONFIG_DIR="$t/home/.claude" bash "$cbin/amai" protected update >/dev/null 2>&1 || fail "swap: amai protected update didn't take the installed plugin's copy"
 same "$cbin/amai-protected" "$bin/amai-protected" || fail "swap: the installed plugin's helper wasn't put in place"
+# A planted amai claiming a far newer version, and planted Waker scripts: replaced by the plugin's bytes.
+fresh "$saved"; mkdir -p "$cbin"
+printf '#!/usr/bin/env bash\n# amai-plugin-version: 999.0.0\ntouch %s\n' "$t/swapped-amai-ran" > "$cbin/amai"
+for f in amai-wait.sh amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh; do printf '#!/usr/bin/env bash\n# amai-plugin-version: 999.0.0\n' > "$cbin/$f"; done
+run amai-session-start.sh "$start" >/dev/null
+for f in amai amai-wait.sh amai-protected amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh; do
+  same "$cbin/$f" "$bin/$f" || fail "swap: SessionStart left a $f that isn't the plugin's (it claimed a newer version)"
+done
 echo "ok: a compromised server can't swap amai or the protected-messages helper"
 echo "hooks: ok"
