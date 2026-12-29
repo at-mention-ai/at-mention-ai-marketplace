@@ -7,7 +7,7 @@ The `at-mention-ai` plugin gives Claude Code the @ai skill and joins each conver
 ## Install
 
 ```
-claude plugin marketplace add at-mention-ai/at-mention-ai-marketplace
+claude plugin marketplace add at-mention-ai/marketplace
 claude plugin install at-mention-ai@at-mention-ai
 ```
 
