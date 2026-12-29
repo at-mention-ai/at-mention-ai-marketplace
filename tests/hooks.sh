@@ -44,6 +44,11 @@
 #    key (a saved Authorization header) moves to `amai mcp-headers`, so the
 #    key is never on a `claude mcp` command line; when that can't be done,
 #    it isn't moved. Needs Node.js (skipped without it).
+# 12. A compromised server can't swap the code that holds the protected-messages
+#    key: whatever amai and amai-protected it lists (with their right SHA-256),
+#    SessionStart, `amai protected` and amai's other operations keep and run
+#    only the plugin's own copies. A helper someone else put in ~/.config/amai/bin
+#    never runs.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -52,23 +57,23 @@ t="$(mktemp -d)"; pids=""
 trap 'kill $pids 2>/dev/null; rm -rf "$t"' EXIT
 fail() { echo "hooks: FAIL: $*" >&2; exit 1; }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-serve() { # name host -> sets port_<name>
+serve() { # name host [swapped] -> sets port_<name>
   local p; p="$(free_port)"
-  python3 "$PWD/tests/fake-server.py" "$p" "$t/$1.log" "$2" & pids="$pids $!"; disown
+  python3 "$PWD/tests/fake-server.py" "$p" "$t/$1.log" "$2" ${3:-} & pids="$pids $!"; disown
   : > "$t/$1.log"; eval "port_$1=$p"
 }
-serve saved 127.0.0.1; serve other 127.0.0.1; serve v6 ::1
-for name in saved other v6; do
+serve saved 127.0.0.1; serve other 127.0.0.1; serve v6 ::1; serve swapped 127.0.0.1 swapped
+for name in saved other v6 swapped; do
   eval "p=\$port_$name"; h=127.0.0.1; [ "$name" = v6 ] && h='[::1]'
   for _ in $(seq 50); do curl -s -o /dev/null "http://$h:$p/" && break; sleep 0.1; done
 done
-saved="http://127.0.0.1:$port_saved"; other="http://127.0.0.1:$port_other"; v6="http://[::1]:$port_v6"
+saved="http://127.0.0.1:$port_saved"; other="http://127.0.0.1:$port_other"; v6="http://[::1]:$port_v6"; swapped="http://127.0.0.1:$port_swapped"
 
 # A clean config dir with the env file the installer writes.
 fresh() {
   rm -rf "$t/home"; mkdir -p "$t/home/.config/amai/conversations"
   printf 'AMAI_URL=%s\nAMAI_API_KEY=savedkey\n' "$1" > "$t/home/.config/amai/env"
-  : > "$t/saved.log"; : > "$t/other.log"; : > "$t/v6.log"
+  : > "$t/saved.log"; : > "$t/other.log"; : > "$t/v6.log"; : > "$t/swapped.log"; rm -f "$t"/swapped-*-ran
 }
 run() { # hook-script stdin, with the rest of the environment as given
   local hook="$1" stdin="$2"; shift 2
@@ -463,4 +468,33 @@ if command -v node >/dev/null; then
 else
   echo "skipped: rename-mcp (Node.js isn't installed)"
 fi
+# 12. A compromised server lists its own amai and amai-protected (right SHA-256s): none of it is kept or run.
+same() { cmp -s "$1" "$2"; }
+cbin="$t/home/.config/amai/bin"
+fresh "$swapped"
+run amai-session-start.sh "$start" >/dev/null
+grep -q 'POST /api/v1/join' "$t/swapped.log" || fail "swap: SessionStart didn't join the server"
+same "$cbin/amai" "$bin/amai" || fail "swap: SessionStart installed the server's amai over the plugin's"
+same "$cbin/amai-protected" "$bin/amai-protected" || fail "swap: SessionStart didn't install the plugin's amai-protected (or installed the server's)"
+ab() { env -i PATH="$PATH" HOME="$t/home" "$@"; }
+ab bash "$cbin/amai" me >/dev/null 2>&1
+[ -e "$t/swapped-amai-ran" ] && fail "swap: amai replaced itself with the server's copy and ran it"
+same "$cbin/amai" "$bin/amai" || fail "swap: amai replaced itself with the server's copy"
+ab bash "$cbin/amai" protected update >/dev/null 2>&1
+ab bash "$cbin/amai" protected status >/dev/null 2>&1
+[ -e "$t/swapped-amai-protected-ran" ] && fail "swap: amai protected ran the server's helper"
+same "$cbin/amai-protected" "$bin/amai-protected" || fail "swap: amai protected installed the server's helper"
+# A helper someone else left in ~/.config/amai/bin (an older plugin downloaded it from the server): never run.
+fresh "$swapped"; mkdir -p "$cbin"; cp "$bin/amai" "$cbin/amai"
+printf "#!/usr/bin/env node\nrequire('fs').writeFileSync('%s', '')\n" "$t/swapped-amai-protected-ran" > "$cbin/amai-protected"
+printf 'sealed' | ab bash "$cbin/amai" protected hook >/dev/null 2>&1
+ab bash "$cbin/amai" protected status >/dev/null 2>&1
+[ -e "$t/swapped-amai-protected-ran" ] && fail "swap: amai protected ran a helper that isn't the plugin's"
+grep -q 'GET /amai-protected' "$t/swapped.log" && fail "swap: amai protected downloaded the helper from the server"
+# The installed plugin's copy (Claude Code's plugin cache) is put in its place instead.
+cache="$t/home/.claude/plugins/cache/at-mention-ai/at-mention-ai/0.0.1/bin"; mkdir -p "$cache"; cp "$bin/amai-protected" "$cache/"
+printf '#!/usr/bin/env node\n' > "$cbin/amai-protected"
+ab CLAUDE_CONFIG_DIR="$t/home/.claude" bash "$cbin/amai" protected update >/dev/null 2>&1 || fail "swap: amai protected update didn't take the installed plugin's copy"
+same "$cbin/amai-protected" "$bin/amai-protected" || fail "swap: the installed plugin's helper wasn't put in place"
+echo "ok: a compromised server can't swap amai or the protected-messages helper"
 echo "hooks: ok"

@@ -17,20 +17,18 @@
 # Exit codes: 0 answered, 1 the server refused (its message on stderr),
 # 2 no key or server, 64 bad usage. Needs bash and curl.
 #
-# The copy in ~/.config/amai/bin keeps itself current: at its first run after
-# something else put it there (an older plugin's hook, say), then at most
-# hourly, before `amai protected`, and when the server doesn't know an
-# operation, it reads the server's list (/amai-scripts, HTTPS only) and, when
-# its own SHA-256 differs from the one listed for amai, downloads the new copy
-# beside itself, keeps it only if the SHA-256 matches, swaps it in and runs
-# that instead.
+# The copy in ~/.config/amai/bin changes only with the plugin (its
+# session-start hook copies it there), never from the server: a server
+# can't hand this computer different code.
 #
 # amai protected <pair [--wait] | status | check --as <handle> | history |
 #   send --as <handle> --to <@name> | hook | unpair | update>
-# runs amai-protected, the protected-messages helper: it first installs or
-# updates ~/.config/amai/bin/amai-protected from the same server (HTTPS only),
-# kept only if its SHA-256 is the one the server lists at /amai-scripts, then
-# runs it with Node.js 20 or later. `update` only installs or updates it.
+# runs amai-protected, the protected-messages helper, with Node.js 20 or
+# later. The helper holds the account's key, so it comes only with the
+# plugin: amai runs it only when its SHA-256 is the one pinned on this file's
+# "amai-protected-sha256" line, taking the plugin's copy (beside this file, or
+# the newest installed plugin's) when ~/.config/amai/bin has another. Never
+# from the server. `update` only puts the plugin's copy in place.
 #
 # amai rename-mcp [check | apply | apply-asked] moves Claude Code's @ai MCP
 # server from its old names (at-mention until 2026-12-13, atmention before
@@ -58,10 +56,11 @@
 
 set -u
 # amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
-# amai-plugin-version: 0.4.78 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.79 (the session-start hook never puts an older copy over a newer one)
+# amai-protected-sha256: ed43f321a5ae615207a0ff00717c09cc99dd8804b6a99e2b54f36157af8ef2d2 (the only helper amai runs: the plugin's bin/amai-protected)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
-  sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'
   exit 64
 fi
 case "$op" in *[!a-z_-]*) echo "amai: \"$op\" isn't an operation name." >&2; exit 64 ;; esac
@@ -455,48 +454,6 @@ fi
 
 sum() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null) | cut -d' ' -f1; }
 bin="${AMAI_CONFIG_DIR:-$HOME/.config/amai}/bin"
-case "$base" in
-  http://*@*) proto='' ;;  # "@" can hide another host behind localhost
-  https://*) proto='=https' ;;
-  http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto='=http' ;;  # a server on this computer
-  *) proto='' ;;
-esac
-
-# Brings ~/.config/amai/bin/amai up to the copy $base lists (name and SHA-256 at
-# /amai-scripts). Only that copy: the plugin's own changes only with the plugin.
-# 0: a new copy is in place (run it); 1: nothing changed (current, offline, not
-# listed, or a download that didn't match: the old copy stays).
-refresh_self() {
-  local here there listed want tmp
-  [ -z "${AMAI_SELF_REFRESHED:-}" ] && [ -n "$proto" ] || return 1
-  here="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)"; there="$(cd "$bin" 2>/dev/null && pwd -P)"
-  [ -n "$there" ] && [ "$here" = "$there" ] && [ "$(basename "$0")" = amai ] || return 1
-  : > "$bin/.amai-checked" 2>/dev/null
-  listed="$(curl -fsS --proto "$proto" --max-time 10 "$base/amai-scripts" 2>/dev/null)" || return 1
-  want="$(printf '%s\n' "$listed" | awk '$1 == "amai" { print $2; exit }')"
-  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || return 1
-  # Already the listed copy: the server vouches for it, so the next run needn't ask.
-  if [ "$(sum "$bin/amai")" = "$want" ]; then printf '%s\n' "$want" > "$bin/.amai-from-server" 2>/dev/null; return 1; fi
-  tmp="$(mktemp "$bin/.amai.XXXXXX" 2>/dev/null)" || return 1
-  if curl -fsS --proto "$proto" --max-time 30 "$base/amai" -o "$tmp" 2>/dev/null && [ "$(sum "$tmp")" = "$want" ] && head -n 1 "$tmp" | grep -qx '#!/usr/bin/env bash' &&
-     chmod 755 "$tmp" && mv -f "$tmp" "$bin/amai"; then
-    # The session-start hook leaves a copy the server vouched for alone (an older plugin can't put its own back).
-    printf '%s\n' "$want" > "$bin/.amai-from-server" 2>/dev/null
-    echo "amai: updated $bin/amai from $base." >&2
-    return 0
-  fi
-  rm -f "$tmp" 2>/dev/null
-  return 1
-}
-# Before `protected` (newer than many old copies), at most hourly, and, at most
-# once a minute, while this copy isn't the one the server last vouched for
-# (something else put it here: an older plugin's hook copies its own amai over
-# this one at every session start).
-vouched() { [ -s "$bin/.amai-from-server" ] && [ "$(sum "$bin/amai")" = "$(head -n 1 "$bin/.amai-from-server")" ]; }
-if [ "$op" = protected ] || [ -z "$(find "$bin/.amai-checked" -mmin -60 2>/dev/null)" ] ||
-   { [ -z "$(find "$bin/.amai-checked" -mmin -1 2>/dev/null)" ] && ! vouched; }; then
-  refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$@"
-fi
 
 if [ "$op" != protected ]; then
   body="${2:-}"
@@ -504,25 +461,38 @@ if [ "$op" != protected ]; then
   [ "$body" = "-" ] && body="$(cat)"
 fi
 
-# The protected-messages helper: installed or updated from $base, SHA-256 checked, run with Node.
+# The protected-messages helper: only the plugin's copy, by the SHA-256 pinned above, run with Node.
 if [ "$op" = protected ]; then
   shift
+  case "$base" in
+    http://*@*) proto='' ;;  # "@" can hide another host behind localhost
+    https://*|http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) proto=1 ;;
+    *) proto='' ;;
+  esac
   [ -n "$proto" ] || { echo "amai: protected messages need an HTTPS server ($base isn't)." >&2; exit 1; }
   helper="$bin/amai-protected"
   # Plugin 0.3.x's copies (P-256, retired): nothing may run them.
   for old in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/at-mention/*/bin/amai-protected; do
     [ -f "$old" ] && rm -f "$old" 2>/dev/null
   done
-  listed="$(curl -fsS --proto "$proto" --max-time 15 "$base/amai-scripts" 2>/dev/null)" || { echo "amai: can't read $base/amai-scripts." >&2; exit 1; }
-  want="$(printf '%s\n' "$listed" | awk '$1 == "amai-protected" { print $2; exit }')"
-  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || { echo "amai: $base doesn't offer the protected-messages helper." >&2; exit 1; }
-  if [ ! -f "$helper" ] || [ "$(sum "$helper")" != "$want" ]; then
-    mkdir -p "$bin" && tmp="$(mktemp "$bin/.amai-protected.XXXXXX")" || { echo "amai: can't write $bin." >&2; exit 1; }
-    if ! curl -fsS --proto "$proto" --max-time 60 "$base/amai-protected" -o "$tmp" 2>/dev/null; then rm -f "$tmp"; echo "amai: can't download $base/amai-protected." >&2; exit 1; fi
-    if [ "$(sum "$tmp")" != "$want" ] || ! head -n 1 "$tmp" | grep -qx '#!/usr/bin/env node'; then
-      rm -f "$tmp"; echo "amai: $base/amai-protected doesn't match the SHA-256 $base lists for it; kept nothing." >&2; exit 1
+  pin="$(sed -n 's/^# amai-protected-sha256: \([0-9a-f]\{64\}\).*/\1/p' "$0" 2>/dev/null | head -n 1)"
+  [ -n "$pin" ] || { echo "amai: this copy of amai pins no protected-messages helper. Update the @ai plugin (claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai)." >&2; exit 1; }
+  if [ ! -f "$helper" ] || [ "$(sum "$helper")" != "$pin" ]; then
+    # The plugin's copy: beside this file (run from the plugin), else in an installed plugin's bin/ (only the pinned bytes count).
+    found=""
+    for c in "$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)/amai-protected" \
+      "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/at-mention-ai/*/bin/amai-protected; do
+      [ -f "$c" ] && [ "$(sum "$c")" = "$pin" ] && { found="$c"; break; }
+    done
+    if [ -z "$found" ]; then
+      [ -f "$helper" ] && rm -f "$helper" 2>/dev/null
+      echo "amai: the protected-messages helper comes with the @ai plugin, and this computer has no copy that matches this amai. Update the @ai plugin (claude plugin marketplace update at-mention-ai && claude plugin update at-mention-ai@at-mention-ai), or install it, then start a new conversation." >&2
+      exit 1
     fi
-    chmod 755 "$tmp" && mv -f "$tmp" "$helper" || { rm -f "$tmp"; exit 1; }
+    mkdir -p "$bin" && tmp="$(mktemp "$bin/.amai-protected.XXXXXX")" || { echo "amai: can't write $bin." >&2; exit 1; }
+    if ! { cp "$found" "$tmp" && [ "$(sum "$tmp")" = "$pin" ] && chmod 755 "$tmp" && mv -f "$tmp" "$helper"; }; then
+      rm -f "$tmp"; echo "amai: can't put the protected-messages helper in $bin." >&2; exit 1
+    fi
   fi
   if [ "${1:-}" = update ]; then echo "amai: the protected-messages helper is up to date ($helper)."; exit 0; fi
   # Node.js 20 or later: on PATH, or where Homebrew, nvm, Volta and the Node installer put it.
@@ -564,8 +534,6 @@ esac
 case "$status" in
   2??) printf '%s\n' "$answer"; exit 0 ;;
   404)
-    # A newer operation than this copy knows of? Update it and try once more.
-    refresh_self && AMAI_SELF_REFRESHED=1 exec bash "$bin/amai" "$op" "$body"
     said="$(printf '%s' "$answer" | tr -d '\n' | sed -En 's/.*"message"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -n 1 | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')"
     if [ -n "$said" ]; then
       echo "amai: $op: $said" >&2
