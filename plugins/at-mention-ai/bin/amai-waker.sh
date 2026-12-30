@@ -54,6 +54,47 @@
 
 set -u
 
+# --- amai-url-check ---
+# Prints curl's --proto value (=https, or =http for this computer: 127.0.0.1,
+# localhost or [::1]) when $1 is safe to send a key to or fetch a script from;
+# returns 1 otherwise. Rejects "@" (userinfo can hide another host behind
+# localhost) and backslashes in the authority.
+amai_url_proto() {
+  local u auth port
+  u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$u" in
+    https://*)
+      auth="${u#https://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in ''|*[[:space:]]*) return 1 ;; esac
+      printf '%s' '=https'
+      return 0
+      ;;
+    http://*)
+      auth="${u#http://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in *@*) return 1 ;; esac
+      case "$auth" in
+        localhost|127.0.0.1|'[::1]') printf '%s' '=http'; return 0 ;;
+        localhost:*) port="${auth#localhost:}" ;;
+        127.0.0.1:*) port="${auth#127.0.0.1:}" ;;
+        '[::1]':*) port="${auth#??????}" ;;
+        *) return 1 ;;
+      esac
+      case "$port" in ''|*[!0-9]*) return 1 ;; *) printf '%s' '=http'; return 0 ;; esac
+      ;;
+  esac
+  return 1
+}
+amai_unsafe_url_message() {
+  local raw="$1" src="${2:-}" shown
+  shown="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9:/._~%?&=+@[]-' | cut -c1-200)"
+  printf 'refusing to send the @ai key to %s%s: only https:// is allowed, or http:// for this computer (127.0.0.1, localhost or [::1]). Change AMAI_URL to https://.' "$shown" "${src:+ (from $src)}"
+}
+# --- /amai-url-check ---
+
 # Stops the connected Playwright MCP servers (--extension) under the given processes (the app holding the Waker chat
 # or thread), however deep, with no tool call, so nothing asks the person to Allow anything. The Playwright Extension
 # detaches its debugger from every tab of a session the moment that server's WebSocket closes. Only a server with a
@@ -189,6 +230,11 @@ fi
 [ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
 if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
 base="${AMAI_URL:-https://app.atmention.ai}"; base="${base%/}"
+# Only https://, or http:// for this computer: the key (or one-time code) never goes out over plain HTTP.
+if ! proto="$(amai_url_proto "$base")"; then
+  url_src="AMAI_URL"; [ -n "$file_url" ] && [ "$base" = "${file_url%/}" ] && url_src="$env_file"
+  echo "amai-waker: $(amai_unsafe_url_message "$base" "$url_src")"; exit 2
+fi
 holder="$(printf '%s' "${1:-}" | tr -cd 'a-z0-9-')"
 # Where state can be written: ~/.config/amai, else (a sandbox, like Codex's) a private folder of our own under $TMPDIR.
 writable() { mkdir -p "$1" 2>/dev/null && ( : > "$1/.amai-w" ) 2>/dev/null && rm -f "$1/.amai-w"; }
@@ -224,7 +270,7 @@ if [ -z "${AMAI_WAIT_CODE:-}" ] && [ -n "$holder" ] && [ -f "$codefile" ]; then
 fi
 if [ -n "${AMAI_WAIT_CODE:-}" ] && [ -z "${AMAI_WAIT_TOKEN:-}" ]; then
   code="$(printf '%s' "$AMAI_WAIT_CODE" | tr -cd 'A-Za-z0-9_-')"
-  traded="$(printf 'code=%s' "$code" | curl -sS --max-time 15 -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @- "$base/api/v1/wait/key" 2>/dev/null)"
+  traded="$(printf 'code=%s' "$code" | curl -sS --proto "$proto" --max-time 15 -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @- "$base/api/v1/wait/key" 2>/dev/null)"
   token="$(printf '%s' "$traded" | sed -n 's/.*"wait_token":"\(amai_wt_[A-Za-z0-9_-]*\)".*/\1/p')"
   if [ -n "$token" ]; then
     (umask 077; printf '%s\n%s\n' "$token" "$base" > "$keyfile") || { echo "amai-waker: can't save the wait key in $state_dir."; exit 1; }
@@ -272,7 +318,7 @@ release() {
   [ -n "$curl_pid" ] && { pkill -P "$curl_pid" 2>/dev/null; kill "$curl_pid" 2>/dev/null; }
   [ -n "$nap_pid" ] && kill "$nap_pid" 2>/dev/null
   printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-    curl -sS --config - --max-time 5 -o /dev/null "$base/api/v1/wait?for=$for_what&release=1${holder:+&holder=$holder}${opened:+&opened=$opened}" 2>/dev/null
+    curl -sS --proto "$proto" --config - --max-time 5 -o /dev/null "$base/api/v1/wait?for=$for_what&release=1${holder:+&holder=$holder}${opened:+&opened=$opened}" 2>/dev/null
   rm -f "$out" "$out.body"
   [ "${1:-}" = signal ] && antigravity_off
   exit 143
@@ -287,7 +333,7 @@ while [ "$SECONDS" -lt "$max_seconds" ]; do
   # In the background, so a signal is handled at once rather than after a 90 s hold. Its subshell
   # signals USR1 when the poll ends, so the answer is read at once, not after the nap below.
   ( printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-    curl -sS --config - --max-time $((poll + 30)) -o "$out.body" -w '%{http_code}|%header{x-amai-max-wait}|%header{x-amai-helper-update}' "$base/api/v1/wait?for=$for_what&after=$after&wait=$poll${holder:+&holder=$holder}${helper_sha:+&helper=$helper_sha}${opened:+&opened=$opened}" >"$out" 2>/dev/null
+    curl -sS --proto "$proto" --config - --max-time $((poll + 30)) -o "$out.body" -w '%{http_code}|%header{x-amai-max-wait}|%header{x-amai-helper-update}' "$base/api/v1/wait?for=$for_what&after=$after&wait=$poll${holder:+&holder=$holder}${helper_sha:+&helper=$helper_sha}${opened:+&opened=$opened}" >"$out" 2>/dev/null
     kill -USR1 "$main_pid" 2>/dev/null ) &
   curl_pid=$!
   # While it's held, check every 5 s that the starter is still there; if not, give the role up and stop.

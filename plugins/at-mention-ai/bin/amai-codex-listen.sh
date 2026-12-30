@@ -44,6 +44,47 @@
 # Portable bash 3.2 (macOS); needs curl, shasum and Codex's own `codex queue`.
 
 set -u
+
+# --- amai-url-check ---
+# Prints curl's --proto value (=https, or =http for this computer: 127.0.0.1,
+# localhost or [::1]) when $1 is safe to send a key to or fetch a script from;
+# returns 1 otherwise. Rejects "@" (userinfo can hide another host behind
+# localhost) and backslashes in the authority.
+amai_url_proto() {
+  local u auth port
+  u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$u" in
+    https://*)
+      auth="${u#https://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in ''|*[[:space:]]*) return 1 ;; esac
+      printf '%s' '=https'
+      return 0
+      ;;
+    http://*)
+      auth="${u#http://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in *@*) return 1 ;; esac
+      case "$auth" in
+        localhost|127.0.0.1|'[::1]') printf '%s' '=http'; return 0 ;;
+        localhost:*) port="${auth#localhost:}" ;;
+        127.0.0.1:*) port="${auth#127.0.0.1:}" ;;
+        '[::1]':*) port="${auth#??????}" ;;
+        *) return 1 ;;
+      esac
+      case "$port" in ''|*[!0-9]*) return 1 ;; *) printf '%s' '=http'; return 0 ;; esac
+      ;;
+  esac
+  return 1
+}
+amai_unsafe_url_message() {
+  local raw="$1" src="${2:-}" shown
+  shown="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9:/._~%?&=+@[]-' | cut -c1-200)"
+  printf 'refusing to send the @ai key to %s%s: only https:// is allowed, or http:// for this computer (127.0.0.1, localhost or [::1]). Change AMAI_URL to https://.' "$shown" "${src:+ (from $src)}"
+}
+# --- /amai-url-check ---
 label="com.at-mention-ai.codex-listen"
 self_name="amai-codex-listen.sh"
 amai_dir="$HOME/.config/amai"
@@ -113,8 +154,8 @@ read_account() { sed -n 2p "$keyfile" 2>/dev/null | tr -cd 'A-Za-z0-9_:.-'; }
 release_key() {
   local key; key="$(read_key)"
   [ -n "$key" ] || return 0
-  case "$1" in https://*|http://localhost*|http://127.0.0.1*) ;; *) return 0 ;; esac
-  printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -sS --config - --max-time 10 -o /dev/null -X POST "$1/api/v1/codex/release" 2>/dev/null
+  local p; p="$(amai_url_proto "$1")" || return 0
+  printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -sS --proto "$p" --config - --max-time 10 -o /dev/null -X POST "$1/api/v1/codex/release" 2>/dev/null
   return 0
 }
 
@@ -124,6 +165,7 @@ install_helper() {
     echo "amai-codex-listen: nothing was installed: this helper works only on a Mac for now. On this computer, a Codex chat reads its @ai messages when you write in it."; exit 7
   fi
   base="${AMAI_URL:-https://app.atmention.ai}"; base="${base%/}"
+  proto="$(amai_url_proto "$base")" || { echo "amai-codex-listen: nothing was installed: $(amai_unsafe_url_message "$base" AMAI_URL)"; exit 2; }
   code="$(printf '%s' "${AMAI_LISTEN_CODE:-}" | tr -cd 'A-Za-z0-9_-')"
   # The sandbox can't write these: check before the one-time code is spent.
   if ! { mkdir -p "$bin" "$HOME/Library/LaunchAgents" 2>/dev/null && ( : > "$bin/.amai-l" && : > "$plist.amai-l" ) 2>/dev/null; }; then
@@ -147,7 +189,7 @@ install_helper() {
     tmp="$(mktemp "$bin/.$self_name.XXXXXX" 2>/dev/null)" && cp "$0" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$bin/$self_name" || { rm -f "$tmp"; echo "amai-codex-listen: can't copy myself to $bin."; exit 1; }
   fi
   # Trade the one-time code for this Mac's key; the code goes in the request body, the key only to a file.
-  traded="$(curl -sS --max-time 20 -X POST --data-urlencode "code=$code" "$base/api/v1/codex/key" 2>/dev/null)"
+  traded="$(curl -sS --proto "$proto" --max-time 20 -X POST --data-urlencode "code=$code" "$base/api/v1/codex/key" 2>/dev/null)"
   key="$(printf '%s' "$traded" | sed -n 's/.*"listen_key":"\(amai_lk_[A-Za-z0-9_-]*\)".*/\1/p')"
   account="$(printf '%s' "$traded" | sed -n 's/.*"account":"\([A-Za-z0-9_:.-]*\)".*/\1/p')"
   [ -n "$key" ] && [ -n "$account" ] || { echo "amai-codex-listen: @ai didn't take the one-time code (used already, or older than 15 minutes): call join again with this chat's handle for a new command."; exit 3; }
@@ -264,6 +306,7 @@ stop_self() {
 
 run_helper() {
   base="${AMAI_URL:-https://app.atmention.ai}"; base="${base%/}"
+  proto="$(amai_url_proto "$base")" || stop_self "$(amai_unsafe_url_message "$base" "$plist") Removing the helper (installing again from a Codex chat sets it up on https://)."
   mkdir -p "$state" && chmod 700 "$state"
   every="${AMAI_CODEX_LISTEN_SCAN_SECONDS:-5}"; case "$every" in ''|*[!0-9]*|0) every=5 ;; esac
   days="${AMAI_CODEX_LISTEN_DAYS:-7}"; case "$days" in ''|*[!0-9]*) days=7 ;; esac
@@ -300,7 +343,7 @@ run_helper() {
     # The poll runs in a subshell that signals USR1 when it ends, so the answer is read at once while
     # this loop sleeps $every seconds at a time (nothing wakes more often: wake-ups add up on a laptop).
     ( printf 'header = "Authorization: Bearer %s"\n' "$key" |
-        curl -sS --config - --max-time $((poll + 30)) -X POST -H 'content-type: application/x-www-form-urlencoded' \
+        curl -sS --proto "$proto" --config - --max-time $((poll + 30)) -X POST -H 'content-type: application/x-www-form-urlencoded' \
           --data-binary @"$state/request" -w '\n%{http_code}' "$base/api/v1/codex/wait?wait=$poll" > "$out" 2>/dev/null
       kill -USR1 "$main_pid" 2>/dev/null ) &
     child=$!
