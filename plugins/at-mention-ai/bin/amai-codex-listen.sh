@@ -48,8 +48,8 @@ set -u
 # --- amai-url-check ---
 # Prints curl's --proto value (=https, or =http for this computer: 127.0.0.1,
 # localhost or [::1]) when $1 is safe to send a key to or fetch a script from;
-# returns 1 otherwise. Rejects "@" (userinfo can hide another host behind
-# localhost) and backslashes in the authority.
+# returns 1 otherwise. Rejects "@" (userinfo can hide another host) and
+# backslashes in the authority for both https:// and http://.
 amai_url_proto() {
   local u auth port
   u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
@@ -58,7 +58,7 @@ amai_url_proto() {
       auth="${u#https://}"
       case "$auth" in *\\*) return 1 ;; esac
       auth="${auth%%[/?#]*}"
-      case "$auth" in ''|*[[:space:]]*) return 1 ;; esac
+      case "$auth" in ''|*[[:space:]]*|*@*) return 1 ;; esac
       printf '%s' '=https'
       return 0
       ;;
@@ -82,7 +82,7 @@ amai_url_proto() {
 amai_unsafe_url_message() {
   local raw="$1" src="${2:-}" shown
   shown="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9:/._~%?&=+@[]-' | cut -c1-200)"
-  printf 'refusing to send the @ai key to %s%s: only https:// is allowed, or http:// for this computer (127.0.0.1, localhost or [::1]). Change AMAI_URL to https://.' "$shown" "${src:+ (from $src)}"
+  printf 'refusing to send the @ai key to %s%s: only https:// (without @ userinfo) is allowed, or http:// for this computer (127.0.0.1, localhost or [::1]).' "$shown" "${src:+ (from $src)}"
 }
 # --- /amai-url-check ---
 label="com.at-mention-ai.codex-listen"
