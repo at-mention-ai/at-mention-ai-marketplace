@@ -200,7 +200,7 @@ update_scripts() {
 
 # Every line a person may see is one plain sentence (what Codex tells them): no file names or tool words.
 START_FAILED='The @ai Waker helper on your computer didn'"'"'t start yet. Say "try again" and I'"'"'ll start it.'
-PROC_RESTART='This computer has no systemd, so the helper stops if the computer restarts; then say "be the waker" here again.'
+PROC_RESTART='On this computer the helper stops when the computer restarts. After a restart, say "be the waker" here again.'
 
 # (Re)starts the helper: stops any running copy, waits until macOS has really let it go (bootstrap
 # straight after bootout fails while the old one is still being torn down), then starts it, a few
