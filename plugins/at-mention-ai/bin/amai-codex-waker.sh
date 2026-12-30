@@ -92,20 +92,29 @@ amai_unsafe_url_message() {
 # --- /amai-url-check ---
 label="com.at-mention-ai.codex-waker"
 bin="$HOME/.config/amai/bin"
-# A Mac runs the helper with launchd; Linux (no launchctl) with a systemd user service. $plist is the file
-# that starts it either way: the LaunchAgent's plist, or the service's unit file. AMAI_CODEX_WAKER_SERVICE (launchd or
-# systemd) picks one, for tests of the other on this computer.
+# A Mac runs the helper with launchd; Linux (no launchctl) with a systemd user service, or, with no systemd user
+# session (many containers and WSL setups), as a plain background process ("proc") it watches over itself, which
+# lasts until the computer restarts. $plist is the file that starts it: the LaunchAgent's plist, the service's
+# unit file, or (proc) a file of the same shape as the unit's. AMAI_CODEX_WAKER_SERVICE (launchd, systemd or proc)
+# picks one, for tests of another on this computer.
 case "${AMAI_CODEX_WAKER_SERVICE:-}" in
-  launchd|systemd) svc="$AMAI_CODEX_WAKER_SERVICE" ;;
-  *) if command -v launchctl >/dev/null 2>&1; then svc=launchd; else svc=systemd; fi ;;
+  launchd|systemd|proc) svc="$AMAI_CODEX_WAKER_SERVICE" ;;
+  *) if command -v launchctl >/dev/null 2>&1; then svc=launchd
+     elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then svc=systemd
+     else svc=proc; fi ;;
 esac
+unit="at-mention-ai-codex-waker.service"
+pidfile="$HOME/.config/amai/codex-waker.pid"
+log="$HOME/.config/amai/codex-waker.log"
 if [ "$svc" = launchd ]; then
   where="this Mac"
   plist="$HOME/Library/LaunchAgents/$label.plist"
+elif [ "$svc" = systemd ]; then
+  where="this computer"
+  plist="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
 else
   where="this computer"
-  unit="at-mention-ai-codex-waker.service"
-  plist="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
+  plist="$HOME/.config/amai/codex-waker.service"
 fi
 codex_home="${CODEX_HOME:-$HOME/.codex}"
 uid="$(id -u)"
@@ -126,18 +135,29 @@ plugin_bin() {
 }
 # The plist's (or unit's) run arguments: its handle (field 1) or thread (field 2).
 plist_arg() {
-  if [ "$svc" = systemd ]; then
+  if [ "$svc" != launchd ]; then
     sed -n 's/^ExecStart=.* run \([a-z0-9-]*\) \([A-Za-z0-9-]*\)$/\1 \2/p' "$plist" 2>/dev/null | head -n 1 | cut -d' ' -f"$1"
     return 0
   fi
   awk -v n="$1" '/<string>run<\/string>/{for (i = 0; i < n; i++) getline; gsub(/.*<string>|<\/string>.*/,""); print; exit}' "$plist" 2>/dev/null
 }
+# proc: the pid of the helper's watcher (amai-codex-waker.sh supervise), if it runs; nothing otherwise.
+proc_pid() {
+  local p args
+  p="$(head -n 1 "$pidfile" 2>/dev/null | tr -cd '0-9')"
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 0
+  # Never another program that got the same pid after the watcher was gone.
+  args="$( { tr '\0' ' ' < "/proc/$p/cmdline"; } 2>/dev/null)"; [ -n "$args" ] || args="$(ps -o args= -p "$p" 2>/dev/null)"
+  case "$args" in *amai-codex-waker.sh\ supervise*) echo "$p" ;; esac
+}
 # Whether the helper's service runs now, and stopping it (which gives its Waker role up).
 svc_running() {
+  if [ "$svc" = proc ]; then [ -n "$(proc_pid)" ]; return; fi
   if [ "$svc" = systemd ]; then systemctl --user is-active --quiet "$unit" 2>/dev/null; return; fi
   launchctl print "gui/$uid/$label" 2>/dev/null | grep -q "state = running"
 }
 svc_loaded() {
+  if [ "$svc" = proc ]; then [ -n "$(proc_pid)" ]; return; fi
   if [ "$svc" = systemd ]; then
     case "$(systemctl --user is-active "$unit" 2>/dev/null)" in active|activating|deactivating|reloading) return 0 ;; esac
     return 1
@@ -145,13 +165,11 @@ svc_loaded() {
   launchctl print "gui/$uid/$label" >/dev/null 2>&1
 }
 svc_stop() {
+  local p
+  # proc: only the watcher, by its own pid; it stops the helper under it, whose wait gives the role up.
+  if [ "$svc" = proc ]; then p="$(proc_pid)"; [ -n "$p" ] && kill -TERM "$p" 2>/dev/null; return 0; fi
   if [ "$svc" = systemd ]; then systemctl --user stop "$unit" 2>/dev/null; return 0; fi
   launchctl bootout "gui/$uid/$label" 2>/dev/null
-}
-# Whether this Linux has a systemd user session to run the helper in (none in some containers and WSL setups).
-svc_usable() {
-  [ "$svc" = launchd ] && return 0
-  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
 # systemd's unit-file quoting: a value in double quotes, with \, " escaped and % and $ doubled.
 unit_q() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')"; }
@@ -168,7 +186,7 @@ update_scripts() {
     [ -f "$src" ] && head -n 1 "$src" 2>/dev/null | grep -q '^#!' || continue
     [ -f "$dest" ] && cmp -s "$src" "$dest" && continue
     # On Linux, never swap in a plugin copy of this helper from before it could run there (it only knew launchd).
-    [ "$svc" = systemd ] && [ "$f" = amai-codex-waker.sh ] && ! grep -q 'AMAI_CODEX_WAKER_SERVICE' "$src" 2>/dev/null && continue
+    [ "$svc" != launchd ] && [ "$f" = amai-codex-waker.sh ] && ! grep -q 'AMAI_CODEX_WAKER_SERVICE' "$src" 2>/dev/null && continue
     tmp="$(mktemp "$bin/.$f.XXXXXX" 2>/dev/null)" || return 1
     mode="$(mode_of "$dest")"; case "$mode" in ''|*[!0-7]*) mode=644 ;; esac
     cp "$src" "$tmp" 2>/dev/null && chmod "$mode" "$tmp" && mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
@@ -182,7 +200,7 @@ update_scripts() {
 
 # Every line a person may see is one plain sentence (what Codex tells them): no file names or tool words.
 START_FAILED='The @ai Waker helper on your computer didn'"'"'t start yet. Say "try again" and I'"'"'ll start it.'
-NO_SYSTEMD='This computer can'"'"'t keep the @ai Waker helper running in the background, because it needs systemd, which this Linux doesn'"'"'t have. This Codex reads its @ai messages when you write in it.'
+PROC_RESTART='This computer has no systemd, so the helper stops if the computer restarts; then say "be the waker" here again.'
 
 # (Re)starts the helper: stops any running copy, waits until macOS has really let it go (bootstrap
 # straight after bootout fails while the old one is still being torn down), then starts it, a few
@@ -194,6 +212,20 @@ start_service() {
     svc_loaded || break
     sleep "${AMAI_CODEX_WAKER_STOP_PAUSE:-0.5}"
   done
+  # proc: started in a session of its own (setsid), so it outlives the Codex command that started it.
+  if [ "$svc" = proc ]; then
+    rm -f "$pidfile"
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup /bin/bash "$bin/amai-codex-waker.sh" supervise >>"$log" 2>&1 </dev/null &
+    else
+      nohup /bin/bash "$bin/amai-codex-waker.sh" supervise >>"$log" 2>&1 </dev/null &
+    fi
+    for i in $(seq 1 40); do
+      [ -n "$(proc_pid)" ] && return 0
+      sleep 0.25
+    done
+    return 1
+  fi
   # systemd: read the unit file again, and start it at each login (enable) as launchd's RunAtLoad does.
   [ "$svc" = systemd ] && { systemctl --user daemon-reload 2>/dev/null; systemctl --user enable "$unit" >/dev/null 2>&1; }
   for i in 1 2 3 4; do
@@ -229,8 +261,6 @@ install_helper() {
     echo "amai-codex-waker: this ran inside Codex's sandbox, which can't install the helper. Run the same command again right away with escalated permissions (outside the sandbox), so Codex asks the user to approve it. If Codex can't ask, tell them: type /permissions, pick the option that asks before running commands outside the sandbox, then say \"go\"; on their next message, whatever it says, run the same command again."; exit 4
   fi
   rm -f "$bin/.amai-w" "$plist.amai-w"
-  # Linux: nothing can keep the helper running without a systemd user session. Also before the code is spent.
-  [ "$svc" = launchd ] || svc_usable || { echo "amai-codex-waker: $NO_SYSTEMD"; exit 7; }
   codex_bin="$(command -v codex 2>/dev/null)"
   [ -n "$codex_bin" ] || { echo "amai-codex-waker: can't find the codex command on PATH."; exit 2; }
   "$codex_bin" queue --help >/dev/null 2>&1 || { echo "amai-codex-waker: this Codex has no \`codex queue\`: update Codex first (codex update)."; exit 2; }
@@ -263,7 +293,16 @@ install_helper() {
   AMAI_URL="$base" AMAI_TRADE_ONLY=1 bash "$bin/amai-waker.sh" "$handle" || exit $?
   # Replace any earlier helper (one Waker per computer): start_service stops it first, which gives its role up.
   path="$PATH:/usr/bin:/bin:/usr/sbin:/sbin"
-  if [ "$svc" = systemd ]; then
+  if [ "$svc" = proc ]; then
+    # What the watcher runs, and with what: read by it (never sourced), one value a line.
+    cat > "$plist.tmp" <<EOF
+ExecStart=/bin/bash "$bin/amai-codex-waker.sh" run $handle $thread
+PATH=$path
+AMAI_URL=$base
+AMAI_CODEX_BIN=$codex_bin
+CODEX_HOME=$codex_home
+EOF
+  elif [ "$svc" = systemd ]; then
     # Restart only on failure: the helper exits 0 only when it removed itself (stop_self), and then stays stopped.
     cat > "$plist.tmp" <<EOF
 [Unit]
@@ -274,8 +313,8 @@ ExecStart=/bin/bash $(unit_q "$bin/amai-codex-waker.sh") run $handle $thread
 Environment=$(unit_q "PATH=$path") $(unit_q "AMAI_URL=$base") $(unit_q "AMAI_CODEX_BIN=$codex_bin") $(unit_q "CODEX_HOME=$codex_home")
 Restart=on-failure
 RestartSec=30
-StandardOutput=append:$HOME/.config/amai/codex-waker.log
-StandardError=append:$HOME/.config/amai/codex-waker.log
+StandardOutput=append:$log
+StandardError=append:$log
 
 [Install]
 WantedBy=default.target
@@ -319,6 +358,8 @@ EOF
   else
     echo "amai-codex-waker: installed. The @ai Waker helper runs in the background on $where and wakes chats through this Codex thread ($thread) while it's open."
   fi
+  [ "$svc" = proc ] && echo "amai-codex-waker: $PROC_RESTART"
+  return 0
 }
 
 uninstall_helper() {
@@ -480,6 +521,8 @@ report_closed() {
 
 stop_self() {
   say "$1"
+  # proc: exit 0 with the file gone, and the watcher stops too.
+  if [ "$svc" = proc ]; then rm -f "$plist"; exit 0; fi
   if [ "$svc" = systemd ]; then
     # Exit 0 leaves a Restart=on-failure service stopped; disabled, it doesn't come back at the next login either.
     systemctl --user disable "$unit" >/dev/null 2>&1
@@ -490,6 +533,9 @@ stop_self() {
   launchctl bootout "gui/$uid/$label" 2>/dev/null
   exit 0
 }
+
+# A pause a stop (TERM) cuts short: bash runs the trap only once a foreground command ends.
+nap() { sleep "$1" & child=$!; wait "$child"; child=""; }
 
 run_helper() {
   handle="$(clean_handle "${1:-}")"; thread="$(clean_thread "${2:-}")"
@@ -537,12 +583,12 @@ EOF_RESUME
       [ "$missing" -gt 0 ] || say "Codex thread $thread is gone: not waking"
       report_closed; was_open=no
       missing=$((missing + 1)); [ "$missing" -ge 40 ] && stop_self "Codex thread $thread is gone: removing the helper."
-      sleep 15; continue
+      nap 15; continue
     fi
     missing=0
     if ! window_open; then
       [ "$was_open" = no ] || say "the Waker thread isn't open in Codex: not waking until it is"
-      report_closed; was_open=no; sleep "$every"; continue
+      report_closed; was_open=no; nap "$every"; continue
     fi
     told=0
     # A new opening: its waits carry when it opened, so a wait from before the close can't count as waking.
@@ -551,7 +597,7 @@ EOF_RESUME
       opened_at="$now"; say "the Waker thread is open: waiting for wakes"
     fi
     was_open=yes
-    out="$(mktemp "${TMPDIR:-/tmp}/amai-codex-waker.XXXXXX")" || { sleep 30; continue; }
+    out="$(mktemp "${TMPDIR:-/tmp}/amai-codex-waker.XXXXXX")" || { nap 30; continue; }
     # This Waker's own wait key (saved at install), never an API key from ~/.config/amai/env: Codex gets web chats only.
     token="$(wait_key)"
     [ -n "$token" ] || { deliver "@ai Waker: the helper on $where has no wait key. If the user still wants this Codex to be the Waker, call become_waker { as: \"$handle\" } and follow its steps."; stop_self "no wait key: removing the helper"; }
@@ -576,7 +622,7 @@ EOF_RESUME
         # Already queued and not yet claimed (the thread is busy): don't queue it again for 10 minutes. A chat @ai
         # lists again ("again": true) after claim_wake put it off is new work, listed once: always queued.
         case "$result" in *'"again":true'*) again=1 ;; *) again="" ;; esac
-        if [ -z "$again" ] && [ "$set_now" = "$last_set" ] && [ $((now - last_at)) -lt 600 ]; then sleep 20; continue; fi
+        if [ -z "$again" ] && [ "$set_now" = "$last_set" ] && [ $((now - last_at)) -lt 600 ]; then nap 20; continue; fi
         list="$(printf '%s' "$set_now" | sed 's/ /, /g')"
         say "waking: $list"
         deliver "@ai Waker: chats to wake: $list. For each one, call claim_wake { as: \"$handle\", handle: <its handle>, method: \"playwright-extension\" } and follow the steps it returns with your browser tool, ending with wake_done (if you give up, say a browser call timed out again after one retry: wake_done with result \"failed\" and a short reason, like \"Chrome didn't answer\"). Skip any that come back ok: false. Never open, search, scroll or read any chat except the one URL you were given to wake. Click only the chat's message box and its send button: never expand anything, open a menu, or click any other button or link. One exception, only when claim_wake gives you \"search\" instead of an address (a claude.ai, ChatGPT or Gemini chat @ai has no address for; only the account's chosen Waker, calling on its own @ai connection; once per chat, ever, plus one retry after an unsure result once the person has used that chat again): type exactly one search, the query claim_wake gives, in that app's own chat search, and nothing else: no other query, no scrolling, no \"load more\", no browsing the chat list. There, click only the app's search box (claude.ai: the \"Search your chats\" box on its claude.ai/recents page, never the sidebar's \"Search ⌘K\" button; ChatGPT: its \"Search chats\" button, or cmd+K (Ctrl+K off a Mac) when the sidebar is collapsed and that button isn't showing, then the search box it opens; Gemini: its \"Search chats\" button at the top of the sidebar). Before opening anything, report with search_results the results whose visible title or snippet contains that exact query (same case, as a whole word); never open any other result. @ai refuses none or more than 5, and answers with the only addresses you may open, at most 5, one at a time. The chat is the one whose first reply has the exact join line claim_wake gives, read as text and compared exactly. If that first reply is off screen or folded into a collapsed block (ChatGPT's \"Thought for…\" or \"Worked for…\"), you may expand that one block on that one chat, once, to read it, and if that chat opens at its newest turn, you may scroll that one chat up to its first reply; the handle on its own never counts, only the exact join line. On any other page, leave at once: don't read further or click anything. If the user writes to you meanwhile, answer them and still finish these wakes. Then stop: the @ai helper on $where keeps watching." && { last_set="$set_now"; last_at="$now"; }
@@ -596,15 +642,37 @@ EOF_RESUME
       5)
         # The server says this copy is out of date: check for the new one now, not within the hour (at most every 5 minutes).
         now="$(date +%s)"
-        if [ $((now - forced_at)) -ge 300 ]; then forced_at="$now"; checked_at=0; say "@ai says this helper is out of date: checking for the new copy"; else sleep 30; fi ;;
+        if [ $((now - forced_at)) -ge 300 ]; then forced_at="$now"; checked_at=0; say "@ai says this helper is out of date: checking for the new copy"; else nap 30; fi ;;
       143) ;;   # stopped because the window closed
-      *) say "wait script exited $code: ${result##*$'\n'}"; sleep 30 ;;
+      *) say "wait script exited $code: ${result##*$'\n'}"; nap 30 ;;
     esac
   done
 }
 
+# proc: keeps the helper running, as launchd's KeepAlive or systemd's Restart=on-failure would: again 30 s after it
+# stops, until it exits 0 (it removed itself) or its file is gone. TERM (uninstall, an install replacing it) stops
+# the helper under it first.
+supervise_helper() {
+  [ "$svc" = proc ] || { echo "amai-codex-waker: supervise runs only where there's no launchd or systemd."; exit 2; }
+  local child="" code k v
+  echo "$$" > "$pidfile"
+  trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null && wait "$child"; rm -f "$pidfile"; exit 143' TERM INT HUP
+  while [ -f "$plist" ]; do
+    for k in PATH AMAI_URL AMAI_CODEX_BIN CODEX_HOME; do
+      v="$(sed -n "s/^$k=//p" "$plist" 2>/dev/null | head -n 1)"; [ -n "$v" ] && export "$k=$v"
+    done
+    /bin/bash "$bin/amai-codex-waker.sh" run "$(plist_arg 1)" "$(plist_arg 2)" &
+    child=$!; wait "$child"; code=$?; child=""
+    [ "$code" = 0 ] && break
+    sleep "${AMAI_CODEX_WAKER_RESTART_SECONDS:-30}" & child=$!; wait "$child"; child=""
+  done
+  rm -f "$pidfile"
+  exit 0
+}
+
 case "${1:-}" in
   install) shift; install_helper "$@" ;;
+  supervise) supervise_helper ;;
   run) shift; run_helper "$@" ;;
   uninstall) uninstall_helper ;;
   status) status_helper ;;
