@@ -84,14 +84,14 @@ const readEnvFile = async ($: EngineInterface, dir: string): Promise<Map<string,
   return values;
 };
 
-/** Whether `url` is safe to send a key to: https://, or http:// for this computer (127.0.0.1, localhost or [::1]). */
+/** Whether `url` is safe to send a key to: https:// (without @ userinfo), or http:// for this computer (127.0.0.1, localhost or [::1]). */
 const isSafeKeyUrl = (url: string): boolean => {
   const u = url.toLowerCase();
   if (u.startsWith("https://")) {
     const rest = u.slice(8);
     if (rest.includes("\\")) return false;
     const auth = rest.split(/[/?#]/, 1)[0] ?? "";
-    return auth.length > 0 && !/\s/.test(auth);
+    return auth.length > 0 && !/\s/.test(auth) && !auth.includes("@");
   }
   if (u.startsWith("http://")) {
     const rest = u.slice(7);
