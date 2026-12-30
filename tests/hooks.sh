@@ -58,6 +58,9 @@
 #    never runs. A copy in ~/.config/amai/bin that differs from the plugin's
 #    (whatever version it claims) is replaced at the next session start, the
 #    Waker's scripts included.
+# 13. In another app that loads Claude Code's plugins (Grok Build, terminal or
+#    desktop), every hook does nothing: no output, no call, no scripts. Claude
+#    Code run inside that app's terminal still joins.
 # Needs python3 and curl. Exits 1 on the first failure.
 set -u
 cd "$(dirname "$0")/.."
@@ -108,6 +111,25 @@ fresh "$saved"
 run amai-session-start.sh "$start" AMAI_URL="$saved/" >/dev/null
 grep -q 'POST /api/v1/join Bearer savedkey' "$t/saved.log" || fail "AMAI_URL equal to the saved one (plus /) didn't join"
 echo "ok: the saved URL from the environment still joins"
+
+# 13. Grok Build loads this plugin's hooks too: every one does nothing there.
+other_app() { # what, stdin's extra JSON, then the environment
+  local what="$1" extra="$2" h out code; shift 2
+  for h in session-start session-wake note-reminder protected-hook session-end; do
+    fresh "$saved"; echo c-test > "$t/home/.config/amai/conversations/s1"
+    printf 'c-test first\nstart this\n' > "$t/home/.config/amai/conversations/s1.start"
+    out="$(run "amai-$h.sh" "{\"session_id\":\"s1\",\"hook_event_name\":\"UserPromptSubmit\",\"sealed\":1$extra}" "$@" 2>&1)"; code=$?
+    [ "$code" = 0 ] && [ -z "$out" ] || fail "$what: amai-$h.sh ran (exit $code): $out"
+    sleep 0.3; [ -s "$t/saved.log" ] && fail "$what: amai-$h.sh called the server"
+    [ -e "$t/home/.config/amai/bin" ] && fail "$what: amai-$h.sh installed scripts"
+  done
+}
+other_app "Grok Build's terminal app" "" GROK_HOOK_EVENT=SessionStart GROK_HOOK_NAME=x GROK_SESSION_ID=g1
+other_app "Grok Build's desktop app" ',"cursor_version": "3.36.19"'
+# Claude Code still joins: in Grok Build's own terminal, and when text only mentions the key.
+fresh "$saved"; run amai-session-start.sh '{"session_id":"s1","source":"startup","cwd":"/","note":"say \"cursor_version\": 1"}' CURSOR_VERSION=3.36.19 GROK_SESSION_ID=g1 >/dev/null
+grep -q savedkey "$t/saved.log" || fail "Claude Code didn't join in Grok Build's terminal, or when text mentions cursor_version"
+echo "ok: the hooks do nothing in Grok Build"
 
 # 2. Both from the environment: join with that key, and install from that server.
 fresh "$saved"

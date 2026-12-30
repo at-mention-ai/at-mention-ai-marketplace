@@ -27,6 +27,7 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/amai-url.sh" || exit 0
 input="$(cat 2>/dev/null || true)"
+. "$(dirname "$0")/amai-hook-app.sh" && amai_other_app "$input" && exit 0   # Grok Build runs these hooks too
 flat="$(printf '%s' "$input" | tr -d '\n')"
 event="$(printf '%s' "$flat" | sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' | head -n 1)"
 case "$event" in UserPromptSubmit|PostToolUse) ;; *) exit 0 ;; esac

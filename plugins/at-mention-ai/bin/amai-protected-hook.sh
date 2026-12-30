@@ -22,6 +22,7 @@
 
 set -u
 input="$(cat 2>/dev/null || true)"
+. "$(dirname "$0")/amai-hook-app.sh" && amai_other_app "$input" && exit 0   # Grok Build runs these hooks too
 # Only answers that carry ciphertext: everything else passes untouched, without starting Node.
 case "$input" in *'\"sealed\"'*|*'"sealed"'*) ;; *) exit 0 ;; esac
 
