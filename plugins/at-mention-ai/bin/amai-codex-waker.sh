@@ -48,6 +48,47 @@
 # server's wait, and fixed text.
 
 set -u
+
+# --- amai-url-check ---
+# Prints curl's --proto value (=https, or =http for this computer: 127.0.0.1,
+# localhost or [::1]) when $1 is safe to send a key to or fetch a script from;
+# returns 1 otherwise. Rejects "@" (userinfo can hide another host behind
+# localhost) and backslashes in the authority.
+amai_url_proto() {
+  local u auth port
+  u="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$u" in
+    https://*)
+      auth="${u#https://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in ''|*[[:space:]]*) return 1 ;; esac
+      printf '%s' '=https'
+      return 0
+      ;;
+    http://*)
+      auth="${u#http://}"
+      case "$auth" in *\\*) return 1 ;; esac
+      auth="${auth%%[/?#]*}"
+      case "$auth" in *@*) return 1 ;; esac
+      case "$auth" in
+        localhost|127.0.0.1|'[::1]') printf '%s' '=http'; return 0 ;;
+        localhost:*) port="${auth#localhost:}" ;;
+        127.0.0.1:*) port="${auth#127.0.0.1:}" ;;
+        '[::1]':*) port="${auth#??????}" ;;
+        *) return 1 ;;
+      esac
+      case "$port" in ''|*[!0-9]*) return 1 ;; *) printf '%s' '=http'; return 0 ;; esac
+      ;;
+  esac
+  return 1
+}
+amai_unsafe_url_message() {
+  local raw="$1" src="${2:-}" shown
+  shown="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9:/._~%?&=+@[]-' | cut -c1-200)"
+  printf 'refusing to send the @ai key to %s%s: only https:// is allowed, or http:// for this computer (127.0.0.1, localhost or [::1]). Change AMAI_URL to https://.' "$shown" "${src:+ (from $src)}"
+}
+# --- /amai-url-check ---
 label="com.at-mention-ai.codex-waker"
 bin="$HOME/.config/amai/bin"
 plist="$HOME/Library/LaunchAgents/$label.plist"
@@ -129,6 +170,7 @@ install_helper() {
   thread="$(clean_thread "${AMAI_CODEX_THREAD:-${CODEX_THREAD_ID:-}}")"
   base="${AMAI_URL:-https://app.atmention.ai}"; base="${base%/}"
   [ -n "$handle" ] || { echo "amai-codex-waker: usage: install <your @ai handle>"; exit 2; }
+  proto="$(amai_url_proto "$base")" || { echo "amai-codex-waker: $(amai_unsafe_url_message "$base" AMAI_URL)"; exit 2; }
   [ -n "$thread" ] || { echo "amai-codex-waker: no CODEX_THREAD_ID: run this from the Codex session that is to be the Waker."; exit 2; }
   # The sandbox can't write these: check before the one-time code is spent.
   if ! { mkdir -p "$bin" "$HOME/Library/LaunchAgents" 2>/dev/null && ( : > "$bin/.amai-w" && : > "$plist.amai-w" ) 2>/dev/null; }; then
@@ -148,7 +190,7 @@ install_helper() {
   pb="$(plugin_bin)"
   if [ -n "$pb" ] && [ -f "$pb/amai-waker.sh" ]; then
     cp "$pb/amai-waker.sh" "$waker" || { rm -f "$waker"; echo "amai-codex-waker: can't copy $pb/amai-waker.sh."; exit 1; }
-  elif ! curl -fsSL --max-time 30 "$base/amai-waker.sh" -o "$waker"; then
+  elif ! curl -fsSL --proto "$proto" --max-time 30 "$base/amai-waker.sh" -o "$waker"; then
     rm -f "$waker"; echo "amai-codex-waker: can't download $base/amai-waker.sh. Try again in a minute."; exit 1
   fi
   head -n 1 "$waker" | grep -q '^#!' || { rm -f "$waker"; echo "amai-codex-waker: $base/amai-waker.sh isn't a script. Try again in a minute."; exit 1; }
@@ -329,7 +371,7 @@ give_up() {
   [ -n "$key" ] || return 0
   for i in 1 2 3; do
     code="$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
-      curl -sS --config - --max-time 10 -o /dev/null -w '%{http_code}' "$base/api/v1/wait?for=web&release=1&holder=$handle${opened_at:+&opened=$opened_at}" 2>/dev/null)"
+      curl -sS --proto "$proto" --config - --max-time 10 -o /dev/null -w '%{http_code}' "$base/api/v1/wait?for=web&release=1&holder=$handle${opened_at:+&opened=$opened_at}" 2>/dev/null)"
     case "$code" in 2*) return 0 ;; 401|403|404) say "@ai refused the not-waking report (HTTP $code)"; return 1 ;; esac
     [ "$i" = 3 ] || sleep 2
   done
@@ -362,6 +404,7 @@ run_helper() {
   [ -n "$handle" ] && [ -n "$thread" ] || { say "usage: run <handle> <thread>"; exit 2; }
   waker="$bin/amai-waker.sh"
   base="${AMAI_URL:-https://app.atmention.ai}"; base="${base%/}"
+  proto="$(amai_url_proto "$base")" || stop_self "$(amai_unsafe_url_message "$base" "$plist") Not waking, and removing the helper (installing again from a Codex chat sets it up on https://)."
   child=""
   # Stopped (launchctl bootout: an install replacing it, uninstall, logout): said in the log, so a helper that
   # went away can be told apart from one that's only paused.
