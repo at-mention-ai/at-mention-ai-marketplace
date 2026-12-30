@@ -3906,8 +3906,28 @@ async function openFile(secrets, ciphertext, bind) {
     throw new ProtectedError("wrong_key");
   }
 }
-async function pairingCode(devicePublicB64) {
-  const h = new Uint8Array(await subtle().digest("SHA-256", concat(enc.encode("amai-protected-v2 pairing-code"), fromB64(devicePublicB64))));
+var PAIRING_NONCE_BYTES = 32;
+var PAIRING_NONCE_B64_LENGTH = 43;
+async function pairingCommitment(devicePublicB64) {
+  return toB64(await subtle().digest("SHA-256", concat(enc.encode("amai-protected-v3 pairing-commit"), publicKeyBytes(devicePublicB64))));
+}
+function pairingNonceBytes(nonceB64) {
+  if (typeof nonceB64 !== "string" || nonceB64.length !== PAIRING_NONCE_B64_LENGTH) throw new ProtectedError("bad_format");
+  const bytes = fromB64(nonceB64);
+  if (bytes.length !== PAIRING_NONCE_BYTES || toB64(bytes) !== nonceB64) throw new ProtectedError("bad_format");
+  return bytes;
+}
+var lengthPrefixed = (s) => {
+  const b = enc.encode(s);
+  return concat(new Uint8Array([b.length >>> 8, b.length & 255]), b);
+};
+async function pairingCode(p) {
+  const pk = publicKeyBytes(p.devicePublicKey);
+  const nonce = pairingNonceBytes(p.nonce);
+  if (!sameString(await pairingCommitment(p.devicePublicKey), p.commitment)) throw new ProtectedError("bad_format");
+  const h = new Uint8Array(
+    await subtle().digest("SHA-256", concat(enc.encode("amai-protected-v3 pairing-code"), lengthPrefixed(p.pairingId), lengthPrefixed(p.kind), enc.encode(p.commitment), pk, nonce))
+  );
   return base32(h.slice(0, 4)).slice(0, 6);
 }
 async function pairingFingerprint(devicePublicB64) {
@@ -4003,26 +4023,27 @@ async function pair(args) {
   const publicKey = pairKey.publicKey;
   const seed = toB64(pairKey.privateKey);
   const name = typeof args.flags.name === "string" ? args.flags.name : `Claude Code on ${hostname()}`;
-  const asked = await call("pair_device", { device_public_key: publicKey, device_name: name.slice(0, 80) });
-  const code = await pairingCode(publicKey);
+  const commitment = await pairingCommitment(publicKey);
+  const asked = await call("pair_device", { commitment, device_name: name.slice(0, 80) });
   const approveUrl = `${asked.approve_url.split("#")[0]}#k=${await pairingFingerprint(publicKey)}`;
-  writePrivate(pairingFile(), { v: FORMAT_VERSION, pairing_id: asked.pairing_id, public_key: publicKey, private_key: seed, expires_at: asked.expires_at });
+  writePrivate(pairingFile(), { v: FORMAT_VERSION, pairing_id: asked.pairing_id, commitment, public_key: publicKey, private_key: seed, expires_at: asked.expires_at });
   return {
     approve_url: approveUrl,
-    code,
     expires_at: asked.expires_at,
-    tell_user: `Open this link in a browser where your protected messages are unlocked and click Approve: ${approveUrl} (If it asks for a code, it's ${code}.) Then run: ${RUN} pair --wait`
+    tell_user: `Open this link in a browser where your protected messages are unlocked: ${approveUrl} Then run: ${RUN} pair --wait, which gives the code to type there.`
   };
 }
+var CHECK_CHANGED = `The server changed the pairing check after this computer showed its code, so this pairing was stopped. Don't type any code for it. Start again: ${RUN} pair`;
 async function pairWait() {
   if (!existsSync(pairingFile())) throw new HelperError(`No pairing in progress: run ${RUN} pair first.`);
   const p = JSON.parse(readFileSync(pairingFile(), "utf8"));
-  if (p.v !== FORMAT_VERSION) {
+  if (p.v !== FORMAT_VERSION || typeof p.commitment !== "string") {
     rmSync(pairingFile(), { force: true });
     throw new HelperError(`That pairing was started by an older helper. Run ${RUN} pair again.`);
   }
   const devicePrivate = fromB64(p.private_key);
   const until = Date.now() + 9e4;
+  let code = typeof p.code === "string" ? p.code : null;
   for (; ; ) {
     let got;
     try {
@@ -4037,7 +4058,35 @@ async function pairWait() {
       rmSync(pairingFile(), { force: true });
       return { paired: true, note: `This computer can read and send protected messages now (${RUN} check / send).` };
     }
-    if (Date.now() > until) return { paired: false, status: "waiting", note: `Not approved yet. Run ${RUN} pair --wait again (the request lasts 10 minutes).` };
+    if (p.nonce && got.status === "reveal" && (typeof got.nonce !== "string" || !sameString(got.nonce, p.nonce))) {
+      rmSync(pairingFile(), { force: true });
+      throw new HelperError(CHECK_CHANGED);
+    }
+    if (p.nonce && code && got.status === "reveal" && !got.revealed) {
+      await call("reveal_pairing", { pairing_id: p.pairing_id, device_public_key: p.public_key });
+      return { paired: false, status: "code", code, tell_user: `Type this code on the approve page, then click Approve: ${code}. Then run: ${RUN} pair --wait` };
+    }
+    if (!p.nonce && got.status === "reveal" && got.revealed) {
+      rmSync(pairingFile(), { force: true });
+      throw new HelperError(CHECK_CHANGED);
+    }
+    if (got.status === "reveal" && typeof got.nonce === "string" && !p.nonce) {
+      try {
+        pairingNonceBytes(got.nonce);
+      } catch {
+        rmSync(pairingFile(), { force: true });
+        throw new HelperError(`The server sent a malformed pairing check. Run ${RUN} pair again.`);
+      }
+      code = await pairingCode({ pairingId: p.pairing_id, kind: "device", commitment: p.commitment, devicePublicKey: p.public_key, nonce: got.nonce });
+      p.nonce = got.nonce;
+      p.code = code;
+      writePrivate(pairingFile(), p);
+      await call("reveal_pairing", { pairing_id: p.pairing_id, device_public_key: p.public_key });
+      return { paired: false, status: "code", code, tell_user: `Type this code on the approve page, then click Approve: ${code}. Then run: ${RUN} pair --wait` };
+    }
+    if (Date.now() > until) {
+      return code ? { paired: false, status: "waiting", code, note: `Not approved yet. The code to type on the approve page is ${code}. Then run ${RUN} pair --wait again (the request lasts 10 minutes).` } : { paired: false, status: "waiting", note: `The approve page isn't open yet. Open the link, then run ${RUN} pair --wait again (the request lasts 10 minutes).` };
+    }
     await new Promise((r) => setTimeout(r, 2e3));
   }
 }
