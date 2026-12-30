@@ -17,6 +17,8 @@
 #    (amai-waker.sh, amai-codex-waker.sh, amai-codex-listen.sh) are built there
 #    too and ship here: the session-start hook copies them, and nothing
 #    downloads them from a server.
+# 2d. The inline URL safety check in bin/amai and bin/amai-wait.sh matches
+#    bin/amai-url.sh verbatim.
 # 4. The standalone skill (skills/at-mention-ai/SKILL.md, for servers to serve
 #    and for claude.ai's skill upload) is the plugin's skill apart from its
 #    name and how it's invoked.
@@ -54,6 +56,14 @@ have=$( (shasum -a 256 "$helper" 2>/dev/null || sha256sum "$helper") | cut -d' '
 
 for f in amai-wait.sh amai-waker.sh amai-codex-waker.sh amai-codex-listen.sh; do
   [ -x "plugins/at-mention-ai/bin/$f" ] && head -n 1 "plugins/at-mention-ai/bin/$f" | grep -qx '#!/usr/bin/env bash' || fail "plugins/at-mention-ai/bin/$f is missing, not executable, or not a bash script"
+done
+
+url_block() { sed -n '/^# --- amai-url-check ---$/,/^# --- \/amai-url-check ---$/p' "$1"; }
+want_url_block="$(url_block plugins/at-mention-ai/bin/amai-url.sh)"
+[ -n "$want_url_block" ] || fail "plugins/at-mention-ai/bin/amai-url.sh is missing the amai-url-check block"
+for f in amai amai-wait.sh; do
+  [ "$(url_block "plugins/at-mention-ai/bin/$f")" = "$want_url_block" ] \
+    || fail "plugins/at-mention-ai/bin/$f has an amai-url-check block that differs from plugins/at-mention-ai/bin/amai-url.sh"
 done
 
 standalone() { sed -e '/^name: /d' -e 's#/at-mention-ai:message#/at-mention-ai#g' "$1"; }

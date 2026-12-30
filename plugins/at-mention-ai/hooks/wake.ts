@@ -84,6 +84,25 @@ const readEnvFile = async ($: EngineInterface, dir: string): Promise<Map<string,
   return values;
 };
 
+/** Whether `url` is safe to send a key to: https://, or http:// for this computer (127.0.0.1, localhost or [::1]). */
+const isSafeKeyUrl = (url: string): boolean => {
+  const u = url.toLowerCase();
+  if (u.startsWith("https://")) {
+    const rest = u.slice(8);
+    if (rest.includes("\\")) return false;
+    const auth = rest.split(/[/?#]/, 1)[0] ?? "";
+    return auth.length > 0 && !/\s/.test(auth);
+  }
+  if (u.startsWith("http://")) {
+    const rest = u.slice(7);
+    if (rest.includes("\\")) return false;
+    const auth = rest.split(/[/?#]/, 1)[0] ?? "";
+    if (auth.includes("@")) return false;
+    return /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(auth);
+  }
+  return false;
+};
+
 /** AMAI_URL and AMAI_API_KEY: the environment first, then the env file. */
 const readConfig = async ($: EngineInterface, dir: string): Promise<Config> => {
   const file = await readEnvFile($, dir);
@@ -153,6 +172,7 @@ const listen = async ($: EngineInterface, id: string, gen: number): Promise<void
       notified = 0;
     }
     const { base, key } = await readConfig($, dir);
+    if (!isSafeKeyUrl(base)) return;
     const wait = notified > 0 ? 0 : pollSeconds;
     let status: number;
     let body = "";

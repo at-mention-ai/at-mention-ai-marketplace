@@ -24,6 +24,8 @@
 # Never fails the session: every path exits 0.
 
 set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/amai-url.sh" || exit 0
 input="$(cat 2>/dev/null || true)"
 flat="$(printf '%s' "$input" | tr -d '\n')"
 event="$(printf '%s' "$flat" | sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' | head -n 1)"
@@ -63,11 +65,17 @@ if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMA
 base="${AMAI_URL:-}"; base="${base%/}"
 key="${AMAI_API_KEY:-}"
 [ -n "$base" ] && [ -n "$key" ] || exit 0
+if ! proto="$(amai_url_proto "$base")"; then
+  url_src="AMAI_URL"
+  [ "$base" = "${file_url%/}" ] && url_src="$env_file"
+  echo "amai-note-reminder: $(amai_unsafe_url_message "$base" "$url_src")" >&2
+  exit 0
+fi
 
 escaped="${key//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
 op() {
   printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-    curl -sS --config - --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary "$2" "$base/api/v1/$1" 2>/dev/null | tr -d '\n'
+    curl -sS --proto "$proto" --config - --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary "$2" "$base/api/v1/$1" 2>/dev/null | tr -d '\n'
 }
 
 # The agent this conversation holds.
