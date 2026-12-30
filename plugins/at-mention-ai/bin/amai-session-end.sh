@@ -16,6 +16,7 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/amai-url.sh" || exit 0
 input="$(cat 2>/dev/null || true)"
+. "$(dirname "$0")/amai-hook-app.sh" && amai_other_app "$input" && exit 0   # Grok Build runs these hooks too
 session_id="$(printf '%s' "$input" | tr -d '\n' | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
 [ -n "$session_id" ] || exit 0
 config_dir="${AMAI_CONFIG_DIR:-$HOME/.config/amai}"
