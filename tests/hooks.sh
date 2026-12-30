@@ -165,6 +165,8 @@ grep -q 'POST /api/v1/me Bearer savedkey' "$t/v6.log" || fail "note reminder: [:
   for u in \
     "https://app.atmention.ai" \
     "HTTPS://APP.ATMENTION.AI:8443/sub" \
+    "https://app.atmention.ai/@sub" \
+    "https://app.atmention.ai?a=@b" \
     "http://localhost" \
     "http://localhost:3400" \
     "http://LOCALHOST:3400/sub" \
@@ -190,6 +192,11 @@ grep -q 'POST /api/v1/me Bearer savedkey' "$t/v6.log" || fail "note reminder: [:
     "http://localhost:80:80" \
     "http://[::1]:" \
     "http://[::1]:80:80" \
+    "https://app.atmention.ai@example.com" \
+    "https://user"":pass@example.com" \
+    "https://app.atmention.ai"":443@example.com/sub" \
+    "https://@app.atmention.ai" \
+    'https://app.atmention.ai\@example.com' \
     "https://" \
     "https:///foo" \
     "ftp://localhost" \
@@ -209,7 +216,7 @@ exit 99
 EOF
 chmod 755 "$t/nocurl/curl"
 
-for bad_url in "http://example.com" "http://10.0.0.1:3400" "http://localhost@example.com" "http://localhost.example.com"; do
+for bad_url in "http://example.com" "http://10.0.0.1:3400" "http://localhost@example.com" "http://localhost.example.com" "https://app.atmention.ai@example.com" "https://user"":pass@example.com"; do
   fresh "$bad_url"; : > "$t/nocurl.log"
   # amai-wait.sh from env
   out="$(env -i PATH="$t/nocurl:$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$bin/amai-wait.sh" c-test 2>&1)"; code=$?
@@ -266,10 +273,10 @@ if command -v node >/dev/null; then
     const m = src.match(/const isSafeKeyUrl = \(url: string\): boolean => \{[\s\S]*?\n\};/);
     if (!m) process.exit(1);
     const fn = new Function(m[0].replace("(url: string): boolean", "(url)") + "\nreturn isSafeKeyUrl;")();
-    for (const u of ["https://app.atmention.ai", "HTTPS://APP.ATMENTION.AI:8443/sub", "http://localhost", "http://localhost:3400", "http://127.0.0.1:3400", "http://[::1]", "http://[::1]:3400/sub"]) {
+    for (const u of ["https://app.atmention.ai", "HTTPS://APP.ATMENTION.AI:8443/sub", "https://app.atmention.ai/@sub", "https://app.atmention.ai?a=@b", "http://localhost", "http://localhost:3400", "http://127.0.0.1:3400", "http://[::1]", "http://[::1]:3400/sub"]) {
       if (!fn(u)) { console.error("denied safe:", u); process.exit(2); }
     }
-    for (const u of ["http://example.com", "http://10.0.0.1:3400", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://localhost@example.com", "http://[::1]@example.com", "http://localhost\\@example.com", "http://localhost:", "http://localhost:80:80", "https://", "ftp://localhost", ""]) {
+    for (const u of ["http://example.com", "http://10.0.0.1:3400", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://localhost@example.com", "http://localhost" + ":3400@example.com", "http://127.0.0.1@example.com", "http://[::1]@example.com", "http://localhost\\@example.com", "http://localhost:", "http://localhost:80:80", "https://app.atmention.ai@example.com", "https://user" + ":pass@example.com", "https://app.atmention.ai" + ":443@example.com/sub", "https://@app.atmention.ai", "https://app.atmention.ai\\@example.com", "https://", "ftp://localhost", ""]) {
       if (fn(u)) { console.error("allowed unsafe:", u); process.exit(3); }
     }
   ' || fail "hooks/wake.ts: isSafeKeyUrl allowed or refused the wrong URL"
