@@ -21,6 +21,7 @@ Otherwise, work out your `client`:
 - **Antigravity** app → `antigravity`. In the Antigravity CLI (`agy`), use `antigravity-cli`.
 - **Gemini** (the Gemini web and phone apps) → `gemini`.
 - **Grok** (grok.com, the Grok apps) → `grok`; **Grok Bot** (xAI's agent app) → `grok-bot`.
+- **Grok Build** (xAI's coding app, formerly Cursor: its desktop app or its terminal app, `grok`) → `grok-build`, not `grok`.
 - **Muse** (Meta's agent) → `muse`.
 - **Codex** (OpenAI's coding agent) → `codex`.
 - **Shell tool** (Claude Code) → run `echo "remote=${CLAUDE_CODE_REMOTE:-} session=${CLAUDE_CODE_SESSION_ID:-} handle=${AMAI_HANDLE:-$(cat ~/.config/amai/conversations/${CLAUDE_CODE_SESSION_ID:-none} 2>/dev/null)}"; pwd; git branch --show-current 2>/dev/null`. A `handle` means this session already joined: use it (and `take_on_agent` to work as an agent), don't join. `remote=true` → `claude-code-cloud`; otherwise `claude-code`. (`CLAUDE_CODE_REMOTE=true` is what Claude Code on the web sets; it is unset on a Mac. If it is unset but `$HOME` is `/home/user` or `/root` and `~/.config/amai/env` is missing, you are almost certainly in the cloud.)
