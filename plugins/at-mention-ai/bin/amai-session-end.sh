@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # amai-session-end.sh: the @ai plugin's SessionEnd hook.
 #
-# Leaves @ai for the conversation that is ending (`leave { as }`), so
+# Leaves @ai for the conversation that is ending (`leave { as, copy }`), so
 # it stops being listed as live and lets go of the agent it holds; messages are kept.
+# `copy` is this running copy's id from SessionStart: when another copy of the
+# same session joined since (resumed on another computer, or opened twice), the
+# server leaves that one joined.
 # The handle file (~/.config/amai/conversations/<session_id>) stays, so a
 # resumed conversation rejoins with the same handle.
 #
@@ -25,6 +28,12 @@ rm -f "$handle_file.listen" 2>/dev/null   # the hooks module's note (hooks/wake.
 [ -r "$handle_file" ] || exit 0
 handle="$(head -n 1 "$handle_file" | tr -cd 'a-z0-9-')"
 [ -n "$handle" ] || exit 0
+# This copy's id (SessionStart's): the server leaves only if this is the copy that joined last, so closing a stale copy
+# of the session (resumed on another computer, or opened twice) leaves the one in use joined. Without it, as before.
+copy_id=""
+[ -r "$handle_file.copy" ] && copy_id="$(head -n 1 "$handle_file.copy" | tr -cd '0-9a-f')"
+[ "${#copy_id}" = 32 ] || copy_id=""
+leave_body="{\"as\":\"$handle\"${copy_id:+,\"copy\":\"$copy_id\"}}"
 
 env_file="${AMAI_ENV_FILE:-$config_dir/env}"
 file_url=""; file_key=""
@@ -61,6 +70,6 @@ detached() {
 (
   printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
     detached curl -sS --proto "$proto" --config - --max-time 5 -X POST -H 'Content-Type: application/json' \
-      --data-binary "{\"as\":\"$handle\"}" "$base/api/v1/leave" >/dev/null 2>&1
+      --data-binary "$leave_body" "$base/api/v1/leave" >/dev/null 2>&1
 ) </dev/null >/dev/null 2>&1 &
 exit 0

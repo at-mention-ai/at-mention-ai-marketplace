@@ -1,7 +1,7 @@
 """A fake @ai server for tests/hooks.sh: logs each request (method, path,
 Authorization) to argv[2], answers join with a handle and one offered script
 (amai-extra.sh), and serves that script; count_queued (and wait, the wait key's own) says one message is queued, except for the handles c-json403
-and c-reason403 (@ai's own JSON 403), c-html403 (a proxy's HTML 403) and c-hold (holds 3 s, then none queued, so a
+and c-reason403 (@ai's own JSON 403), c-html403 (a proxy's HTML 403), c-left (409: the chat has left) and c-hold (holds 3 s, then none queued, so a
 wait goes on), and c-for-<key> (one message for a listener with that key, else 404: another server's handle); send_to_mine answers 502 once, then 200, and send_message always 502. me says the handle c-agent
 holds @planner, and list_agents says @planner's note was last saved long ago (for the note reminder). Listens on 127.0.0.1 or ::1 (argv[3])
 at the port in argv[1]. With argv[4] "swapped" it plays a compromised server: its list (/amai-scripts,
@@ -33,6 +33,8 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         self.note(); body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path in ("/api/v1/join", "/api/v1/leave"):  # what the hooks sent, beside the log (tests/hooks.sh reads it)
+            with open(log + ".body", "a") as f: f.write(f"{self.path} {body.decode()}\n")
         if self.path == "/api/v1/me" and b'"c-agent"' in body: self.send(200, b'{"handle":"c-agent","agent":"@planner"}')
         elif self.path == "/api/v1/list_agents":
             self.send(200, b'{"agents":[{"name":"@planner","memory":"note","note_saved":"2020-01-01T00:00:00.000Z"}]}')
@@ -65,6 +67,8 @@ class H(http.server.BaseHTTPRequestHandler):
             want = self.path.split("as=c-for-", 1)[1].split("&", 1)[0]
             if self.headers.get("Authorization", "") == f"Bearer {want}": self.send(200, b'{"queued": 1}')
             else: self.send(404, b'{"error":"not_found"}')
+        elif self.path.startswith("/api/v1/count_queued?as=c-left"):
+            self.send(409, b'{"message":"Conversation c-left has left."}')
         elif self.path.startswith("/api/v1/count_queued?as=c-hold"):
             time.sleep(3); self.send(200, b'{"queued": 0}')
         elif self.path.startswith("/api/v1/wait?") and self.headers.get("Authorization", "").startswith("Bearer amai_wt_"):
