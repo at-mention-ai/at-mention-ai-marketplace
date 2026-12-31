@@ -24,6 +24,12 @@
 # environment (the older served command) still works and wins over both files.
 # With no key at all, no Authorization header is sent.
 #
+# Started with AMAI_URL in the environment, a wait key the chat wrote for this
+# handle wins over a key saved for that server in env or env.<host>: it is that
+# chat's own (a chat that joined through a connector sign-in, maybe as another
+# account on the same server). Started with no server named (the plugin's own
+# command), the saved key is used as before.
+#
 # A second @ai server (say a personal one beside work's): its key goes in
 # ~/.config/amai/env.<host> (AMAI_URL and AMAI_API_KEY of that server), beside
 # the first server's env. AMAI_URL=<that server> picks that file; with no server
@@ -84,7 +90,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.90 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.91 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -245,10 +251,21 @@ if [ -z "${AMAI_ENV_FILE:-}" ] && [ -z "$key_given" ] && [ -n "$env_url_given" ]
     file_url="$saved_url"; file_key="$saved_key"
   fi
 fi
+# Started with the server named, by a chat that wrote a wait key for this handle
+# (a chat that joined through a connector sign-in, perhaps as another account
+# than the one saved for that same server): that key is this chat's own, so it
+# wins over any key saved for the server. Not with own-key, and not when the
+# environment gives a key itself.
+chat_key_file=""
+if [ -z "$own_key" ] && [ -n "$env_url_given" ] && [ -z "$key_given" ] && [ -z "${AMAI_WAIT_TOKEN:-}" ]; then
+  for f in "${AMAI_KEY_DIR:-$HOME/.config/amai}/wait-key-$handle" "${AMAI_KEY_DIR:-$HOME/.config/amai}/waker-key-$handle"; do
+    [ -s "$f" ] && chat_key_file="$f"
+  done
+fi
 # The saved key belongs to the saved server: never send it to another one
 # (AMAI_URL naming a self-hosted server, say)..
 [ -n "${AMAI_URL:-}" ] || AMAI_URL="$file_url"
-if [ -z "${AMAI_API_KEY:-}" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
+if [ -z "${AMAI_API_KEY:-}" ] && [ -z "$chat_key_file" ] && [ "${AMAI_URL%/}" = "${file_url%/}" ]; then AMAI_API_KEY="$file_key"; fi
 
 # Started with no server named (the command a second server's join gives:
 # `bash ~/.config/amai/bin/amai-wait.sh <handle>`), the handle may be that

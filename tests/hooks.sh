@@ -523,6 +523,19 @@ out="$(wait_run)"; code=$?
 [ "$(mode_of "$t/home/.config/amai")" = 700 ] || fail "wait key: the wait script left ~/.config/amai readable by others ($(mode_of "$t/home/.config/amai"))"
 [ "$(mode_of "$t/home/.config/amai/wait-key-c-test")" = 600 ] || fail "wait key: the key file isn't 600"
 echo "ok: the wait key's folder is the user's alone"
+# A chat that joined through a connector, perhaps as another account on the saved server: started with the
+# server named, its own wait key wins over the key saved for that server. Started with none named (the plugin's
+# command), the saved key is used as before.
+fresh "$saved"; printf 'chatkey\n' > "$t/home/.config/amai/wait-key-c-test"
+out="$(wait_run AMAI_URL="$saved")"; code=$?
+[ $code = 0 ] && grep -q 'GET /api/v1/wait?.* Bearer chatkey' "$t/saved.log" && ! grep -q 'Bearer savedkey' "$t/saved.log" || fail "chat key: AMAI_URL named the saved server, yet its saved key was used over the chat's wait key ($code): $out"
+fresh "$saved"; printf 'chatkey\n' > "$t/home/.config/amai/wait-key-c-test"
+out="$(wait_run)"; code=$?
+[ $code = 0 ] && grep -q 'count_queued?as=c-test.* Bearer savedkey' "$t/saved.log" && ! grep -q 'Bearer chatkey' "$t/saved.log" || fail "chat key: with no server named, the saved key wasn't used ($code): $out"
+fresh "$saved"; printf 'chatkey\n' > "$t/home/.config/amai/wait-key-c-test"
+out="$(wait_run AMAI_URL="$saved" AMAI_API_KEY=envkey)"; code=$?
+[ $code = 0 ] && grep -q 'Bearer envkey' "$t/saved.log" && ! grep -q 'Bearer chatkey' "$t/saved.log" || fail "chat key: a key given in the environment didn't win ($code): $out"
+echo "ok: started with the server named, the chat's own wait key wins over the key saved for that server"
 
 # 10b. The listener's own wait key.
 own_file="$t/home/.config/amai/own-wait-key-c-test"
