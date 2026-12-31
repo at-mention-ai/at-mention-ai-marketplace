@@ -734,6 +734,29 @@ grep -q 'codex-listen' "$t/launchctl.log" && fail "kickstart: SessionStart resta
 : > "$t/launchctl.log"; run amai-session-start.sh "$start" PATH="$t/fakelaunchctl:$PATH" >/dev/null; sleep 1
 [ -s "$t/launchctl.log" ] && fail "kickstart: SessionStart restarted a Codex helper with nothing replaced"
 echo "ok: a compromised server can't swap amai or the protected-messages helper"
+# 14. One running copy of a session: SessionStart joins with a random copy id and keeps it; SessionEnd leaves with it,
+#     so the server can leave another copy of the same session (resumed on another computer, opened twice) joined.
+fresh "$saved"; rm -f "$t/saved.log.body"
+run amai-session-start.sh "$start" >/dev/null
+copy1="$(head -n 1 "$t/home/.config/amai/conversations/s1.copy" 2>/dev/null)"
+printf '%s' "$copy1" | grep -Eqx '[0-9a-f]{32}' || fail "copy: SessionStart kept no copy id ($copy1)"
+grep -q "^/api/v1/join .*\"copy\":\"$copy1\"" "$t/saved.log.body" || fail "copy: SessionStart didn't send its copy id with join: $(cat "$t/saved.log.body")"
+run amai-session-start.sh "$start" >/dev/null
+copy2="$(head -n 1 "$t/home/.config/amai/conversations/s1.copy" 2>/dev/null)"
+[ -n "$copy2" ] && [ "$copy2" != "$copy1" ] || fail "copy: a new start of the session didn't make a new copy id"
+run amai-session-end.sh '{"session_id":"s1"}'; for _ in $(seq 30); do grep -q '^/api/v1/leave' "$t/saved.log.body" && break; sleep 0.1; done
+grep -q "^/api/v1/leave {\"as\":\"[a-z0-9-]*\",\"copy\":\"$copy2\"}$" "$t/saved.log.body" || fail "copy: SessionEnd didn't leave with this copy's id: $(cat "$t/saved.log.body")"
+# A start from before copy ids (no file): leave as before, with the handle alone.
+rm -f "$t/home/.config/amai/conversations/s1.copy" "$t/saved.log.body"
+run amai-session-end.sh '{"session_id":"s1"}'; for _ in $(seq 30); do grep -q '^/api/v1/leave' "$t/saved.log.body" && break; sleep 0.1; done
+grep -q '^/api/v1/leave {"as":"[a-z0-9-]*"}$' "$t/saved.log.body" || fail "copy: with no copy id, SessionEnd didn't leave with the handle alone: $(cat "$t/saved.log.body" 2>/dev/null)"
+echo "ok: each running copy of a session joins and leaves with its own copy id"
+# A chat that left: exit 3, told to join again with its own handle and then restart, not to take a new handle.
+fresh "$saved"; out="$(WAIT_HANDLE=c-left wait_run)"; code=$?
+[ $code = 3 ] && printf '%s' "$out" | grep -q 'call join with handle "c-left" first, then start this script again' && ! printf '%s' "$out" | grep -q 'new handle' \
+  || fail "left: exit 3 didn't say to join again with the same handle ($code): $out"
+echo "ok: a chat that left is told to join again with its own handle"
+
 if [ -n "$have_v6" ]; then echo "hooks: ok"; else
   echo "hooks: ok, except the [::1] checks: SKIPPED, no IPv6 on this computer"
   echo "hooks: ok, except the [::1] checks: SKIPPED, no IPv6 on this computer" >&2

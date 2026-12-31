@@ -50,7 +50,7 @@
 # Exit codes:
 #   0  a message arrived, or the max lifetime passed (the message says which)
 #   2  credential rejected or handle unknown (the server answers 404 to both)
-#   3  the conversation has left (409): join again
+#   3  the conversation has left (409): join again with the same handle, then restart
 #   4  another client error this script can't fix by retrying, including @ai's
 #      own 403 (a JSON body with "error": this chat may not wait on that handle)
 #      and an AMAI_URL on plain http:// for a host that isn't this computer
@@ -90,7 +90,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.92 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.93 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -680,7 +680,7 @@ while :; do
       ;;
     409)
       msg="$(server_message "$body")"
-      echo "amai-wait: ${msg:-Conversation $handle has left. Call join again to get a new handle.} Don't restart this script for $handle."
+      echo "amai-wait: ${msg:-Conversation $handle has left.} To come back as $handle, with its agent and messages, call join with handle \"$handle\" first, then start this script again. Until then, don't restart it."
       exit 3
       ;;
     400)

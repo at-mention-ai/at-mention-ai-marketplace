@@ -241,6 +241,13 @@ else
   [ -n "$branch" ] && body="$body,\"branch\":\"$(json_escape "$branch")\""
   [ -n "$session_id" ] && body="$body,\"session\":\"$session_id\""
 fi
+# This running copy of the session: a random id, sent with join and kept for SessionEnd's leave. The same session can
+# run in two places (resumed on another computer, or opened twice); the server takes a leave only from the copy that
+# joined last, so closing another copy doesn't make this one leave. Not a secret.
+copy_id=""
+[ -n "$handle_file" ] && copy_id="$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')"
+[ "${#copy_id}" = 32 ] || copy_id=""
+[ -n "$copy_id" ] && body="$body,\"copy\":\"$copy_id\""
 [ -n "$plugin_version" ] && body="$body,\"plugin_version\":\"$plugin_version\""
 body="$body}"
 
@@ -286,6 +293,7 @@ if [ -z "$handle" ]; then
 else
   if [ -n "$handle_file" ]; then
     mkdir -p "$config_dir/conversations" 2>/dev/null && printf '%s\n' "$handle" > "$handle_file" 2>/dev/null
+    if [ -n "$copy_id" ]; then printf '%s\n' "$copy_id" > "$handle_file.copy" 2>/dev/null; else rm -f "$handle_file.copy" 2>/dev/null; fi
     # For amai-session-wake.sh.
     note_first=none; [ -n "$start_first" ] && note_first=first
     { printf '%s %s\n' "$handle" "$note_first"; if [ -n "$start_first" ]; then printf '%s\n' "$start_first" | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g'; fi; } > "$handle_file.start.tmp" 2>/dev/null && mv -f "$handle_file.start.tmp" "$handle_file.start" 2>/dev/null
