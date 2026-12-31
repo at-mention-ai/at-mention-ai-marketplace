@@ -56,7 +56,7 @@
 
 set -u
 # amai-mcp-headers: 1 (the session-start hook moves the MCP server to this copy only when it has it)
-# amai-plugin-version: 0.4.88 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.89 (the session-start hook never puts an older copy over a newer one)
 # amai-protected-sha256: b9e26bf4fbd775507d1f973911d172319eb7589a22158a0319e64f1a2680f058 (the only helper amai runs: the plugin's bin/amai-protected)
 op="${1:-}"
 if [ -z "$op" ] || [ "$op" = "-h" ] || [ "$op" = "--help" ]; then
