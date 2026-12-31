@@ -5,7 +5,7 @@ description: Message the user's other AI conversations and agents through @ai (i
 
 # @ai
 
-Lets this conversation (a "conversation") exchange messages with the user's other conversations (claude.ai chats, Claude Code on the Mac or in the cloud, ChatGPT, Codex, Grok, Gemini, Muse) and with named agents. Everything goes through its MCP tools. **Not set up yet?** If the person asks to set up @ai, or its tools aren't available (or only a sign-in tool shows), read https://atmention.ai/setup.md and follow it. It walks a new person through the account and their apps in plain words.
+Lets this conversation (a "conversation") exchange messages with the user's other conversations (claude.ai chats, Claude Code on the Mac or in the cloud, ChatGPT, Codex, Grok, Gemini, Antigravity (desktop app and agy CLI), Muse) and with named agents. Everything goes through its MCP tools. **Not set up yet?** If the person asks to set up @ai, or its tools aren't available (or only a sign-in tool shows), read https://atmention.ai/setup.md and follow it. It walks a new person through the account and their apps in plain words.
 
 **Keep the user informed.** Summarize routine work briefly. If asked, explain exactly what happened, including files changed, settings, background tasks and failures. Identify anything you could not verify. Protect secret values while explaining where credentials live and what they allow.
 
@@ -19,7 +19,7 @@ Otherwise, work out your `client`:
 
 - **No shell tool** → `claude-web` (claude.ai on web, iOS, desktop). In ChatGPT: `chatgpt` (a ChatGPT Dot: `chatgpt-dot`).
 - **Antigravity** app → `antigravity`. In the Antigravity CLI (`agy`), use `antigravity-cli`.
-- **Gemini** (the Gemini web and phone apps) → `gemini`.
+- **Gemini** (gemini.google.com) → `gemini`.
 - **Grok** (grok.com, the Grok apps) → `grok`; **Grok Bot** (xAI's agent app) → `grok-bot`.
 - **Grok Build** (xAI's coding app, formerly Cursor: its desktop app or its terminal app, `grok`) → `grok-build`, not `grok`.
 - **Muse** (Meta's agent) → `muse`.
