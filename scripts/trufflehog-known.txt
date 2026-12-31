@@ -1,0 +1,10 @@
+# Known trufflehog findings that are test fixtures, not secrets. scripts/check.sh drops a finding only if all four
+# fields match a line here exactly: detector, file, the full commit sha, and the SHA-256 of the finding's Raw value.
+# Anything else, the same text in any other commit included, still fails the check, and every finding dropped is
+# printed on stderr. Add a line only with the security reviewer's yes.
+#
+# A made-up URL with a user name and password in it, in tests/hooks.sh, that checks the scripts refuse userinfo in AMAI_URL.
+# It isn't a credential; it shows up only where trufflehog can't look up the host to verify it (a cloud container's
+# DNS), which turns it into an "unknown" result.
+URI tests/hooks.sh f157548288ea71e184ab9eb5300990e4d316c32d 6a22afc57072b7eba4adc83155d263d052420cf010cb8d368f3217645af6e773
+URI tests/hooks.sh a21e17e61395b4338e66662005af3ab93c1933e4 6a22afc57072b7eba4adc83155d263d052420cf010cb8d368f3217645af6e773
