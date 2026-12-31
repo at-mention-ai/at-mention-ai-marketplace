@@ -74,12 +74,19 @@ serve() { # name host [swapped] -> sets port_<name>
   python3 "$PWD/tests/fake-server.py" "$p" "$t/$1.log" "$2" ${3:-} & pids="$pids $!"; disown
   : > "$t/$1.log"; eval "port_$1=$p"
 }
-serve saved 127.0.0.1; serve other 127.0.0.1; serve v6 ::1; serve swapped 127.0.0.1 swapped
-for name in saved other v6 swapped; do
+# The [::1] server needs IPv6 on this computer. A cloud container often has none: then the checks that need [::1]
+# can't run, and the run says so on stderr (scripts/check.sh hides stdout), at the start and at the end. Never in silence.
+if python3 -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1", 0))' 2>/dev/null; then have_v6=1; else
+  have_v6=""; echo "hooks: NOTE: no IPv6 on this computer, so the checks that need a [::1] server are SKIPPED (127.0.0.1 is checked)" >&2
+fi
+serve saved 127.0.0.1; serve other 127.0.0.1; serve swapped 127.0.0.1 swapped
+servers="saved other swapped"; [ -n "$have_v6" ] && { serve v6 ::1; servers="$servers v6"; }
+for name in $servers; do
   eval "p=\$port_$name"; h=127.0.0.1; [ "$name" = v6 ] && h='[::1]'
   for _ in $(seq 50); do curl -s -o /dev/null "http://$h:$p/" && break; sleep 0.1; done
 done
-saved="http://127.0.0.1:$port_saved"; other="http://127.0.0.1:$port_other"; v6="http://[::1]:$port_v6"; swapped="http://127.0.0.1:$port_swapped"
+saved="http://127.0.0.1:$port_saved"; other="http://127.0.0.1:$port_other"; swapped="http://127.0.0.1:$port_swapped"
+v6=""; [ -n "$have_v6" ] && v6="http://[::1]:$port_v6"
 
 # A clean config dir with the env file the installer writes.
 fresh() {
@@ -141,11 +148,12 @@ grep -q 'GET /amai-extra.sh' "$t/other.log" && fail "SessionStart downloaded a s
 grep -q savedkey "$t/other.log" && fail "the saved key went out too"
 echo "ok: AMAI_URL and AMAI_API_KEY from the environment work"
 
-# 3. SessionStart downloads no code, even from a server on this computer.
-fresh "$v6"
+# 3. SessionStart downloads no code, even from a server on this computer: the [::1] one, or 127.0.0.1 with no IPv6.
+local3="$v6" log3=v6; [ -n "$have_v6" ] || { local3="$saved"; log3=saved; }
+fresh "$local3"
 run amai-session-start.sh "$start" >/dev/null
-grep -q 'POST /api/v1/join' "$t/v6.log" || fail "the saved [::1] server wasn't joined"
-grep -q 'GET /amai-extra.sh' "$t/v6.log" && fail "a script was fetched over plain http from a server that isn't 127.0.0.1/localhost"
+grep -q 'POST /api/v1/join' "$t/$log3.log" || fail "the saved $local3 server wasn't joined"
+grep -q 'GET /amai-extra.sh' "$t/$log3.log" && fail "a script was fetched over plain http from $local3"
 [ -e "$t/home/.config/amai/bin/amai-extra.sh" ] && fail "amai-extra.sh was installed over plain http"
 echo "ok: SessionStart downloads no script a server offers"
 
@@ -168,6 +176,7 @@ echo "ok: the prompt-caching nudge, at most once a day"
 
 # 3c. Plain http:// is allowed for this computer (127.0.0.1, localhost or [::1]),
 #     and refused for any other host across amai-wait.sh, amai, the hooks and wake.ts.
+if [ -n "$have_v6" ]; then
 fresh "$v6"
 out="$(env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 bash "$bin/amai-wait.sh" c-test)"; code=$?
 [ $code = 0 ] && grep -q 'GET /api/v1/count_queued?as=c-test.* Bearer savedkey' "$t/v6.log" || fail "wait: [::1] wasn't allowed ($code): $out"
@@ -180,6 +189,9 @@ run amai-session-end.sh '{"session_id":"s1"}'; sleep 1
 grep -q 'POST /api/v1/leave Bearer savedkey' "$t/v6.log" || fail "SessionEnd: [::1] wasn't allowed"
 run amai-note-reminder.sh '{"session_id":"s1","hook_event_name":"UserPromptSubmit"}' >/dev/null
 grep -q 'POST /api/v1/me Bearer savedkey' "$t/v6.log" || fail "note reminder: [::1] wasn't allowed"
+else
+  echo "hooks: SKIPPED: plain http:// to [::1] (no IPv6 on this computer)" >&2
+fi
 
 # Direct check of the shared URL rule on allowed and refused URLs.
 (
@@ -303,7 +315,7 @@ if command -v node >/dev/null; then
     }
   ' || fail "hooks/wake.ts: isSafeKeyUrl allowed or refused the wrong URL"
 fi
-echo "ok: plain http:// to another host is refused everywhere; https:// and this computer (127.0.0.1, localhost, [::1]) work"
+echo "ok: plain http:// to another host is refused everywhere; https:// and this computer (127.0.0.1, localhost${have_v6:+, [::1]}) work"
 
 # 4. The wait script.
 wait_run() { env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 "$@" bash "$bin/amai-wait.sh" "${WAIT_HANDLE:-c-test}"; }
@@ -441,8 +453,10 @@ echo "ok: the stable wait script moves to a newer installed plugin's copy at lau
 # polling, and still stops with exit 7 when the app ends.
 rm -rf "$t/home/.claude"; as_version 0.0.1 "$stable"; : > "$t/saved.log"; rm -f "$t/w.out" "$t/w.code" "$t/w.pid"
 # The shell that started it exits first, so the script's parent is PID 1 by the time it switches: the watch must carry over.
+# The trailing `:` keeps that shell a shell: bash 5 (Linux) runs a -c string's last command in its own place, which
+# would make `sleep` the app the script watches, and the script would stop with it before the update.
 env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_REFRESH_SECONDS=1 python3 -c 'import subprocess, sys, time; subprocess.run(["bash", "-c", sys.argv[1]]); time.sleep(600)' \
-  "bash '$stable' c-hold > '$t/w.out' 2>&1 & echo \$! > '$t/w.pid'; sleep 1" </dev/null >/dev/null 2>&1 & app=$!; pids="$pids $app"
+  "bash '$stable' c-hold > '$t/w.out' 2>&1 & echo \$! > '$t/w.pid'; sleep 1; :" </dev/null >/dev/null 2>&1 & app=$!; pids="$pids $app"
 for _ in $(seq 50); do grep -q 'count_queued?as=c-hold' "$t/saved.log" && break; sleep 0.1; done
 grep -q 'count_queued?as=c-hold' "$t/saved.log" || fail "refresh: the waiting script never polled"
 wpid="$(cat "$t/w.pid")"; pids="$pids $wpid"
@@ -512,7 +526,9 @@ out="$(remind "$prompt")"; [ -z "$out" ] || fail "reminder: spoke with the serve
 echo "ok: the note reminder is context for the model, on its 4-hour rhythm, never a block"
 
 # 10. The wait key's folder and file.
-mode_of() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+# GNU stat (Linux) first: there `stat -f` means the file system and prints a whole report, which isn't a mode.
+# macOS's stat refuses -c, so it falls through to -f.
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 fresh "$saved"; chmod 755 "$t/home/.config/amai"
 run amai-session-start.sh "$start" >/dev/null
 [ "$(mode_of "$t/home/.config/amai")" = 700 ] || fail "wait key: SessionStart left ~/.config/amai readable by others ($(mode_of "$t/home/.config/amai"))"
@@ -718,4 +734,7 @@ grep -q 'codex-listen' "$t/launchctl.log" && fail "kickstart: SessionStart resta
 : > "$t/launchctl.log"; run amai-session-start.sh "$start" PATH="$t/fakelaunchctl:$PATH" >/dev/null; sleep 1
 [ -s "$t/launchctl.log" ] && fail "kickstart: SessionStart restarted a Codex helper with nothing replaced"
 echo "ok: a compromised server can't swap amai or the protected-messages helper"
-echo "hooks: ok"
+if [ -n "$have_v6" ]; then echo "hooks: ok"; else
+  echo "hooks: ok, except the [::1] checks: SKIPPED, no IPv6 on this computer"
+  echo "hooks: ok, except the [::1] checks: SKIPPED, no IPv6 on this computer" >&2
+fi
