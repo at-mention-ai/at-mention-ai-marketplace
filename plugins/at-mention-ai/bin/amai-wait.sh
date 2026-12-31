@@ -90,7 +90,7 @@
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.93 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.94 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -413,6 +413,83 @@ set_url() {
 }
 set_url
 
+# Antigravity usage: off unless the person turned it on (the wait's answer then
+# carries X-Amai-Agy-Usage: on). Then, with Antigravity's CLI (`agy`)
+# installed, a listener sends its usage limits to the user's @ai account at most
+# once an hour, for the Chrome extension's Antigravity card. Every listening chat
+# on the computer shares one stamp file, so it's one run an hour, not one per chat.
+# Trimmed here first: only each group's name and each bucket's id, name, window,
+# remaining_fraction and reset_time leave the computer (never descriptions, token
+# counts or the account). jq does that (in /usr/bin since macOS 15); with no jq
+# (and off a Mac, no python3) nothing is sent. agy missing, signed out or failing:
+# nothing is sent, and the hour is skipped, never retried. It runs in the
+# background, so the wait never waits on it; only an HTTP status is kept, in
+# agy-usage-last. A local, read-only CLI call, human-paced.
+AGY_USAGE_SECONDS="${AMAI_AGY_USAGE_SECONDS:-3600}"
+case "$AGY_USAGE_SECONDS" in ''|*[!0-9]*) AGY_USAGE_SECONDS=3600 ;; esac
+[ "$AGY_USAGE_SECONDS" -lt 3600 ] && [ -z "${AMAI_AGY_USAGE_TEST:-}" ] && AGY_USAGE_SECONDS=3600   # never more than hourly
+AGY_USAGE_LOOK_SECONDS=300   # how often the loop looks at the stamp at all
+AGY_FILTER='{read_at: (now|todate), groups: [.command.data.groups[]? | {name, buckets: [.buckets[]? | {id, name, window, remaining_fraction, reset_time}]}]}'
+agy_looked_at=-100000
+agy_on=""
+mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
+agy_trim() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -c "$AGY_FILTER" 2>/dev/null
+  elif [ "$(uname -s)" != Darwin ] && command -v python3 >/dev/null 2>&1; then
+    # Not on a Mac: there /usr/bin/python3 without the developer tools opens an install dialog.
+    python3 -c 'import json,sys,datetime
+d=json.load(sys.stdin); c=d.get("command") if isinstance(d,dict) else None; c=c if isinstance(c,dict) else {}
+data=c.get("data") if isinstance(c.get("data"),dict) else {}; K=("id","name","window","remaining_fraction","reset_time")
+g=[x for x in (data.get("groups") or []) if isinstance(x,dict)]
+print(json.dumps({"read_at":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),"groups":[{"name":x.get("name"),"buckets":[{k:b.get(k) for k in K} for b in (x.get("buckets") or []) if isinstance(b,dict)]} for x in g]},separators=(",",":")))' 2>/dev/null
+  else
+    return 1
+  fi
+}
+agy_usage() {
+  [ $((SECONDS - agy_looked_at)) -ge "$AGY_USAGE_LOOK_SECONDS" ] || return 0
+  agy_looked_at=$SECONDS
+  [ "$agy_on" = on ] || return 0   # opt-in: the server says "on" only for an account that turned it on
+  [ -n "$api_key" ] && command -v agy >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || { [ "$(uname -s)" != Darwin ] && command -v python3 >/dev/null 2>&1; } || return 0
+  local dir stamp lock now at
+  dir="$HOME/.config/amai"; stamp="$dir/agy-usage-at"; lock="$dir/agy-usage.lock"   # one per user, whatever AMAI_KEY_DIR says
+  mkdir -p "$dir" 2>/dev/null
+  now="$(date +%s)"
+  at="$(mtime "$stamp")"
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  [ $((now - at)) -ge "$AGY_USAGE_SECONDS" ] || return 0
+  # One chat claims the hour: mkdir is atomic. A lock left by a killed run is taken after 10 minutes.
+  if ! mkdir "$lock" 2>/dev/null; then
+    at="$(mtime "$lock")"; case "$at" in ''|*[!0-9]*) at=0 ;; esac
+    [ $((now - at)) -ge 600 ] || return 0
+    rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || return 0
+  fi
+  at="$(mtime "$stamp")"; case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  if [ $((now - at)) -lt "$AGY_USAGE_SECONDS" ]; then rmdir "$lock" 2>/dev/null; return 0; fi
+  touch "$stamp" 2>/dev/null   # the hour is used, whatever happens next
+  rmdir "$lock" 2>/dev/null
+  (
+    out="$(mktemp "${TMPDIR:-/tmp}/amai-agy.XXXXXX")" || exit 0
+    trap 'rm -f "$out" "$out.body"' EXIT
+    agy usage --json >"$out" 2>/dev/null &
+    pid=$!
+    ( sleep 60; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    timer=$!
+    wait "$pid"; rc=$?
+    kill "$timer" 2>/dev/null
+    [ "$rc" -eq 0 ] || exit 0
+    head -c 262144 "$out" | agy_trim >"$out.body" || exit 0
+    grep -q '"buckets":\[{' "$out.body" || exit 0   # signed out or nothing to show: send nothing
+    key="${api_key//\\/\\\\}"; key="${key//\"/\\\"}"   # escaped for curl's config, as poll does
+    code="$(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$key" |
+      curl -sS --proto "$proto" --config - --connect-timeout "$CONNECT_TIMEOUT" --max-time 30 -o /dev/null -w '%{http_code}' \
+        --data-binary @"$out.body" "$base/api/antigravity-usage" 2>/dev/null)"
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${code:-000}" >"$dir/agy-usage-last" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+}
+
 # The server saved in the next ~/.config/amai/env.* file not tried yet, with
 # that file's own key (see "Started with no server named" above). 1 when none is left.
 other_server() {
@@ -445,9 +522,9 @@ poll() {
     escaped="${api_key//\\/\\\\}"
     escaped="${escaped//\"/\\\"}"
     printf 'header = "Authorization: Bearer %s"\n' "$escaped" |
-      curl -sS --proto "$proto" --config - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
+      curl -sS --proto "$proto" --config - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait} %header{x-amai-agy-usage}' "$url" 2>/dev/null
   else
-    curl -sS --proto "$proto" --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait}' "$url" 2>/dev/null
+    curl -sS --proto "$proto" --connect-timeout "$CONNECT_TIMEOUT" --max-time "$CURL_MAX_SECONDS" -w '\n%{http_code} %header{x-amai-max-wait} %header{x-amai-agy-usage}' "$url" 2>/dev/null
   fi
 }
 
@@ -606,7 +683,10 @@ while :; do
   body="${response%$'\n'*}"
   [ "$body" = "$response" ] && body=""
   status="${tail_line%% *}"
-  server_max="${tail_line#* }"
+  rest="${tail_line#* }"
+  server_max="${rest%% *}"
+  # Antigravity usage is sent only while the server says "on" for this account (off unless the person turned it on).
+  [ "$status" = 200 ] && { agy_on="${rest#* }"; [ "$agy_on" = "$rest" ] && agy_on=""; }
   case "$status" in ''|*[!0-9]*) status=000 ;; esac
   [ "$status" != 000 ] && reached=1
   # Follow the server's longest hold, so a poll never asks for more than it
@@ -615,6 +695,7 @@ while :; do
     ''|*[!0-9]*) ;;
     *) if [ "$server_max" -gt 0 ] && [ "$server_max" -le 3600 ] && [ "$server_max" -ne "$POLL_SECONDS" ]; then POLL_SECONDS=$server_max; set_url; fi ;;
   esac
+  agy_usage
 
   case "$status" in
     200)
