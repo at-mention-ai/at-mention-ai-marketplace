@@ -66,6 +66,9 @@ set -u
 cd "$(dirname "$0")/.."
 bin="$PWD/plugins/at-mention-ai/bin"
 t="$(mktemp -d)"; pids=""
+# Never Antigravity's real CLI: an agy that fails (and logs) comes first on every run's PATH.
+mkdir -p "$t/noagy"; printf '#!/bin/sh\necho "$*" >> "%s/noagy/runs"\nexit 1\n' "$t" > "$t/noagy/agy"; chmod +x "$t/noagy/agy"
+PATH="$t/noagy:$PATH"
 trap 'kill $pids 2>/dev/null; rm -rf "$t"' EXIT
 fail() { echo "hooks: FAIL: $*" >&2; exit 1; }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
@@ -756,6 +759,47 @@ fresh "$saved"; out="$(WAIT_HANDLE=c-left wait_run)"; code=$?
 [ $code = 3 ] && printf '%s' "$out" | grep -q 'call join with handle "c-left" first, then start this script again' && ! printf '%s' "$out" | grep -q 'new handle' \
   || fail "left: exit 3 didn't say to join again with the same handle ($code): $out"
 echo "ok: a chat that left is told to join again with its own handle"
+
+# 15. Antigravity usage: only once the server says "on" for the account, the listener sends agy's limits, trimmed, at most hourly, shared by every chat;
+#     a signed-out agy sends nothing. The function block runs on its own against a fake agy and a server that logs posts.
+if command -v jq >/dev/null 2>&1; then
+  au="$t/agy-usage"; mkdir -p "$au/bin" "$au/home"
+  printf '#!/bin/sh\necho run >> "%s/runs"\n[ -n "$AGY_FAIL" ] && { echo "Error: Please sign in" >&2; exit 1; }\ncat "%s"\n' "$au" "$PWD/tests/fixtures/agy-usage.json" > "$au/bin/agy"; chmod +x "$au/bin/agy"
+  cat > "$au/server.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers["Content-Length"]))
+        open(sys.argv[2], "a").write(self.path + " " + self.headers.get("Authorization", "") + "\n" + b.decode() + "\n")
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true}')
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+  au_port="$(free_port)"; python3 "$au/server.py" "$au_port" "$au/posts" </dev/null >/dev/null 2>&1 & au_pid=$!; pids="$pids $au_pid"
+  for _ in $(seq 30); do curl -s -o /dev/null "http://127.0.0.1:$au_port/" && break; sleep 0.1; done
+  sed -n '/^# Antigravity usage: /,/^# The server saved in the next/p' "$bin/amai-wait.sh" > "$au/fn.sh"
+  au_run() { env -i PATH="$au/bin:$PATH" HOME="$au/home" "$@" bash -c '
+    SECONDS=1000; api_key=amai_sk_test; base=http://127.0.0.1:'"$au_port"'; proto=http; CONNECT_TIMEOUT=5
+    . "'"$au"'/fn.sh"; agy_on="${AGY_ON-on}"; agy_usage; for _ in $(seq 50); do [ -s "$HOME/.config/amai/agy-usage-last" ] && break; sleep 0.1; done
+    agy_looked_at=-100000; agy_usage; sleep 0.5'; }
+  # Off unless the server said "on" for this account: nothing runs.
+  au_run AGY_ON=; sleep 0.5
+  [ -e "$au/runs" ] && fail "agy usage: ran without the server's opt-in"
+  au_run
+  [ "$(wc -l < "$au/runs")" -eq 1 ] || fail "agy usage: agy ran $(wc -l < "$au/runs") times in one hour"
+  grep -q '^/api/antigravity-usage Bearer amai_sk_test$' "$au/posts" || fail "agy usage: not posted with the key: $(cat "$au/posts")"
+  body="$(sed -n 2p "$au/posts")"
+  printf '%s' "$body" | jq -e '(.groups | length) == 2 and .groups[1].buckets[1].reset_time == null and (.read_at | test("Z$"))' >/dev/null || fail "agy usage: wrong body: $body"
+  printf '%s' "$body" | grep -q 'description\|tokens\|conversation_id\|response' && fail "agy usage: sent more than the limits: $body"
+  grep -q ' 200$' "$au/home/.config/amai/agy-usage-last" || fail "agy usage: no status kept"
+  rm -f "$au/home/.config/amai/agy-usage-at" "$au/home/.config/amai/agy-usage-last" "$au/posts"; au_run AGY_FAIL=1; sleep 0.5
+  [ -s "$au/posts" ] && fail "agy usage: a signed-out agy still posted"
+  [ -e "$au/home/.config/amai/agy-usage-at" ] || fail "agy usage: a failed run didn't use up the hour"
+  kill "$au_pid" 2>/dev/null
+  echo "ok: the listener sends Antigravity's limits, trimmed, at most hourly, and nothing when signed out"
+else
+  echo "hooks: the Antigravity usage check SKIPPED: no jq"
+fi
 
 if [ -n "$have_v6" ]; then echo "hooks: ok"; else
   echo "hooks: ok, except the [::1] checks: SKIPPED, no IPv6 on this computer"
