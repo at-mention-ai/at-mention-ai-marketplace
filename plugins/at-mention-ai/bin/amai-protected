@@ -3769,7 +3769,6 @@ var ProtectedError = class extends Error {
         wrong_key: "That Secret Key doesn't unlock this account's key.",
         no_key_for_me: "This message wasn't locked for this account's key.",
         unsupported_version: "This protected message needs a newer app.",
-        retired_key: "This message was protected with an older key that has been retired, so it can't be opened.",
         wrong_place: "This protected message was sealed for a different message, so it wasn't opened here.",
         unverified_key: "This account's delivery key wasn't made with your Secret Key, so nothing was locked to it.",
         older_key: "This account's delivery key is older than one this browser has already seen, so nothing was locked to it."
@@ -3862,11 +3861,13 @@ async function sealMessage(text, readerPublicKeys, bind) {
   return bind ? { v, id: bind.id, from: bind.from, iv: toB64(iv), ct: toB64(ct), keys } : { v, iv: toB64(iv), ct: toB64(ct), keys };
 }
 async function openMessage(sealed, privateKey, myPublicB64, messageId) {
+  return openSealed(sealed, privateKey, myPublicB64, messageId, false);
+}
+async function openSealed(sealed, privateKey, myPublicB64, messageId, unbound) {
   if (!sealed || typeof sealed !== "object" || !Array.isArray(sealed.keys)) throw new ProtectedError("bad_format");
-  if (sealed.v === 1) throw new ProtectedError("retired_key");
-  if (sealed.v !== FORMAT_VERSION && sealed.v !== MESSAGE_FORMAT_VERSION) throw new ProtectedError("unsupported_version");
+  if (sealed.v !== (unbound ? FORMAT_VERSION : MESSAGE_FORMAT_VERSION)) throw new ProtectedError("unsupported_version");
   let bind;
-  if (sealed.v === MESSAGE_FORMAT_VERSION) {
+  if (!unbound) {
     bind = { id: sealed.id, from: sealed.from };
     if (!isBinding(bind)) throw new ProtectedError("bad_format");
     if (typeof messageId !== "string" || !sameString(messageId, bind.id)) throw new ProtectedError("wrong_place");
@@ -3890,7 +3891,7 @@ var fileBinding = (messageId, n) => `${messageId}/${n}`;
 async function openFileSecrets(sealed, privateKey, myPublicB64) {
   let parsed;
   try {
-    parsed = JSON.parse(await openMessage(sealed, privateKey, myPublicB64));
+    parsed = JSON.parse(await openSealed(sealed, privateKey, myPublicB64, void 0, true));
   } catch (err) {
     if (err instanceof ProtectedError) throw err;
     throw new ProtectedError("bad_format");
@@ -4093,8 +4094,7 @@ async function pairWait() {
 async function status() {
   const account = await call("protection_status");
   const key = loadKey();
-  const retired = !key && existsSync(keyFile());
-  const note = retired ? `Protected messages moved to post-quantum keys. Set them up again in the web app if needed, then run ${RUN} pair.` : key && account.public_key && key.publicKey !== account.public_key ? `The account has a new key since this computer paired (start over in the web app). Run ${RUN} pair again.` : key && !account.device ? `This computer was removed from your devices in the web app. Run ${RUN} pair again to read protected messages here.` : void 0;
+  const note = key && account.public_key && key.publicKey !== account.public_key ? `The account has a new key since this computer paired (start over in the web app). Run ${RUN} pair again.` : key && !account.device ? `This computer was removed from your devices in the web app. Run ${RUN} pair again to read protected messages here.` : void 0;
   return { protected: account.protected, paired: !!key, key_matches: !!key && key.publicKey === account.public_key, device: !!account.device, ...note && { note } };
 }
 async function decryptAll(result, keep = false) {
