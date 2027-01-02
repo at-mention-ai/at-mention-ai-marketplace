@@ -16,11 +16,14 @@
 #    amai-wait.sh (including env.<host> and fallback), amai (including
 #    mcp-headers), amai-session-start.sh, amai-session-end.sh,
 #    amai-note-reminder.sh and hooks/wake.ts.
-# 4. amai-wait.sh: an env file it can't read, or a server it never
-#    reaches, ends it with exit 8 and a clear line: soon when every try is
-#    refused at once (a sandbox), later when tries are slow or time out (a busy
-#    computer); a queued message, exit 0. Time the computer slept through
-#    (a pause that took far longer than it can) doesn't count.
+# 4. amai-wait.sh: an env file it can't read, or, in a sandbox, a server it
+#    never reaches, ends it with exit 8 and a clear line: soon when every try is
+#    refused at once, later when tries are slow or time out (a busy computer);
+#    a queued message, exit 0. Time the computer slept through (a pause that
+#    took far longer than it can) doesn't count. Outside a sandbox, a server it
+#    can't reach is retried quietly until a message comes in. A sandbox is told
+#    from what started it (Antigravity's language server), Codex's
+#    CODEX_SANDBOX_NETWORK_DISABLED=1 or AMAI_WAIT_SANDBOXED. A lifetime (the "wait expired" exit) only when asked for.
 # 5. amai-wait.sh: @ai's own 403 (a JSON body) gives the server's message and
 #    exit 4; any other 403 (a proxy's HTML page) gives the proxy line, exit 5.
 # 6. amai-wait.sh's parent watch: the app that started it (any app, not only
@@ -339,22 +342,22 @@ if [ "$(id -u)" != 0 ]; then
 fi
 closed="http://127.0.0.1:$(free_port)"
 fresh "$closed"
-SECONDS=0; out="$(wait_run AMAI_WAIT_CONNECT_SECONDS=3)"; code=$?
+SECONDS=0; out="$(wait_run AMAI_WAIT_SANDBOXED=1 AMAI_WAIT_CONNECT_SECONDS=3)"; code=$?
 [ $code = 8 ] && printf '%s' "$out" | grep -q "couldn't reach" || fail "wait: an unreachable server didn't give exit 8 ($code): $out"
 [ "$SECONDS" -le 10 ] || fail "wait: took ${SECONDS}s to give up on an unreachable server"
 printf '%s' "$out" | grep -q "refused at once" || fail "wait: a refused connection wasn't called a sandbox's: $out"
 # Slow tries (a busy computer, a network coming back: curl times out, exit 28) aren't a sandbox: the longer budget.
 mkdir -p "$t/slowcurl"; printf '#!/bin/sh\nsleep 2\nexit 28\n' > "$t/slowcurl/curl"; chmod 755 "$t/slowcurl/curl"
-SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=8)"; code=$?
+SECONDS=0; out="$(wait_run AMAI_WAIT_SANDBOXED=1 PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=8)"; code=$?
 [ $code = 8 ] && printf '%s' "$out" | grep -q "timed out or were slow" || fail "wait: slow tries didn't end with exit 8 and the slow line ($code): $out"
 [ "$SECONDS" -ge 8 ] || fail "wait: gave up on slow tries after ${SECONDS}s, before the longer budget (8 s)"
 # A refusal that itself took a while (curl 7 after 4 s, on a busy computer) gets the longer budget too.
 printf '#!/bin/sh\nsleep 4\nexit 7\n' > "$t/slowcurl/curl"
-SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=9)"; code=$?
+SECONDS=0; out="$(wait_run AMAI_WAIT_SANDBOXED=1 PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=9)"; code=$?
 [ $code = 8 ] && [ "$SECONDS" -ge 9 ] || fail "wait: a slow refusal gave up after ${SECONDS}s ($code), before the longer budget (9 s): $out"
 # Name lookup failing at once (curl 6), as in a sandbox: the short budget.
 printf '#!/bin/sh\nexit 6\n' > "$t/slowcurl/curl"
-SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=60)"; code=$?
+SECONDS=0; out="$(wait_run AMAI_WAIT_SANDBOXED=1 PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=60)"; code=$?
 [ $code = 8 ] && [ "$SECONDS" -le 6 ] && printf '%s' "$out" | grep -q "refused at once" || fail "wait: a failed name lookup didn't give up on the short budget (${SECONDS}s, $code): $out"
 echo "ok: the wait script stops at once when it can't read its settings or is refused at once, and gives slow tries longer"
 # Asleep (a Mac on battery, the listener not connected yet): a pause that took far longer than it can is time
@@ -373,13 +376,37 @@ cat > "$t/sleepy/sleep" <<EOF
 : > "$t/sleepy/slept"; exec /bin/sleep 7
 EOF
 chmod 755 "$t/sleepy/curl" "$t/sleepy/sleep"
-asleep_run() { rm -f "$t/sleepy/n" "$t/sleepy/slept"; wait_run PATH="$t/sleepy:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=4 AMAI_WAIT_SLEEP_SLACK_SECONDS=1 "$@"; }
+asleep_run() { rm -f "$t/sleepy/n" "$t/sleepy/slept"; wait_run AMAI_WAIT_SANDBOXED=1 PATH="$t/sleepy:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=4 AMAI_WAIT_SLEEP_SLACK_SECONDS=1 "$@"; }
 SECONDS=0; out="$(asleep_run FAKE_CURL_OK_AT=3)"; code=$?
 [ $code = 0 ] && printf '%s' "$out" | grep -q 'new message' || fail "wait: a listener asleep before it connected gave up instead of connecting on waking (${SECONDS}s, $code): $out"
 # Awake again and still unreachable: it gives up on the usual budget, counted from waking.
 SECONDS=0; out="$(asleep_run)"; code=$?
 [ $code = 8 ] && [ "$SECONDS" -ge 10 ] && printf '%s' "$out" | grep -q "couldn't reach .* in [45]s" || fail "wait: after sleeping, an unreachable server wasn't given its budget from waking (${SECONDS}s, $code): $out"
 echo "ok: time asleep doesn't count against connecting"
+# Not in a sandbox (the usual case): a server it can't reach yet is the network or the server, not a reason to wake
+# the chat. It keeps trying quietly past the give-up budget and ends only when a message comes in.
+cat > "$t/slowcurl/curl" <<EOF
+#!/bin/sh
+n=\$(cat "$t/slowcurl/n" 2>/dev/null || echo 0); n=\$((n + 1)); echo \$n > "$t/slowcurl/n"
+[ \$n -ge 3 ] && { printf '{"queued": 1}\n200 90'; exit 0; }
+exit 6
+EOF
+chmod 755 "$t/slowcurl/curl"; rm -f "$t/slowcurl/n"
+SECONDS=0; out="$(wait_run PATH="$t/slowcurl:$PATH" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=3)"; code=$?
+[ $code = 0 ] && [ "$SECONDS" -ge 10 ] && printf '%s' "$out" | grep -q 'new message' || fail "wait: outside a sandbox, an unreachable server made it give up instead of trying quietly until the message came (${SECONDS}s, $code): $out"
+printf '%s' "$out" | grep -q "couldn't reach" && fail "wait: outside a sandbox, it printed a give-up line while still trying: $out"
+# AMAI_WAIT_SANDBOXED=0 says it never is, whatever started it.
+closed="http://127.0.0.1:$(free_port)"; fresh "$closed"
+env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_WATCH_PARENT=0 AMAI_WAIT_SANDBOXED=0 AMAI_WAIT_CONNECT_SECONDS=1 AMAI_WAIT_SLOW_CONNECT_SECONDS=1 \
+  bash "$bin/amai-wait.sh" c-test > "$t/q.out" 2>&1 & q=$!; pids="$pids $q"   # env execs bash: $q is the listener itself
+sleep 7
+kill -0 $q 2>/dev/null || fail "wait: outside a sandbox, an unreachable server ended it: $(cat "$t/q.out")"
+kill $q 2>/dev/null; wait $q 2>/dev/null
+# A lifetime is kept only when asked for (or with no app to watch): it then ends with the "wait expired" line.
+fresh "$saved"
+out="$(WAIT_HANDLE=c-hold wait_run AMAI_WAIT_MAX_SECONDS=2)"; code=$?
+[ $code = 0 ] && printf '%s' "$out" | grep -q 'wait expired' || fail "wait: AMAI_WAIT_MAX_SECONDS=2 didn't end it with the expired line ($code): $out"
+echo "ok: outside a sandbox, an unreachable server is retried quietly until a message comes in"
 # @ai's own 403 (JSON) is its refusal, said as the server put it: exit 4.
 # Any other 403 (a proxy's HTML page) is the proxy: exit 5.
 fresh "$saved"
@@ -425,6 +452,31 @@ kill -0 "$dpid" 2>/dev/null || fail "wait: started detached, it stopped: $(cat "
 [ "$(grep -c 'count_queued?as=c-hold' "$t/saved.log")" -ge 2 ] || fail "wait: started detached, it stopped polling"
 kill "$dpid"
 echo "ok: started detached, the wait script keeps waiting"
+# Sandbox or not is told from what started it. Antigravity (its language server) is a sandbox: never reaching the
+# server ends it with exit 8. A plain app isn't: it keeps trying. The app is a python3 that waits; Antigravity's name
+# is given as the app a newer copy carries over (AMAI_WAIT_APP_*), so no program is renamed.
+closed="http://127.0.0.1:$(free_port)"; fresh "$closed"
+python3 -c 'import time; time.sleep(120)' </dev/null >/dev/null 2>&1 & holder=$!; pids="$pids $holder"
+holder_start="$(ps -o lstart= -p $holder)"
+as_app() { # name out-prefix
+  rm -f "$2.out" "$2.code"
+  ( env -i PATH="$PATH" HOME="$t/home" AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=3 \
+      AMAI_WAIT_APP_PID=$holder AMAI_WAIT_APP_NAME="$1" AMAI_WAIT_APP_START="$holder_start" \
+      bash "$bin/amai-wait.sh" c-test > "$2.out" 2>&1; echo $? > "$2.code" ) </dev/null >/dev/null 2>&1 &
+  app=$!; pids="$pids $app"
+}
+as_app language_server_macos_arm "$t/ls"; ls_app=$app
+as_app devin "$t/plain"; plain_app=$app
+for _ in $(seq 120); do [ -s "$t/ls.code" ] && break; sleep 0.1; done
+[ "$(cat "$t/ls.code" 2>/dev/null)" = 8 ] && grep -q "couldn't reach" "$t/ls.out" || fail "wait: started by Antigravity's language server, an unreachable server didn't give exit 8 ($(cat "$t/ls.code" 2>/dev/null || echo still running)): $(cat "$t/ls.out" 2>/dev/null)"
+# Codex's sandbox with the network off says so (CODEX_SANDBOX_NETWORK_DISABLED=1): exit 8 too.
+SECONDS=0; out="$(wait_run CODEX_SANDBOX_NETWORK_DISABLED=1 AMAI_WAIT_CONNECT_SECONDS=2 AMAI_WAIT_SLOW_CONNECT_SECONDS=3)"; code=$?
+[ $code = 8 ] && [ "$SECONDS" -le 8 ] || fail "wait: in Codex's sandbox with the network off, an unreachable server didn't give exit 8 (${SECONDS}s, $code): $out"
+[ -s "$t/plain.code" ] && fail "wait: started by a plain app, an unreachable server ended it ($(cat "$t/plain.code")): $(cat "$t/plain.out")"
+kill $holder 2>/dev/null; wait $holder 2>/dev/null   # the parent watch then ends the plain one (exit 7)
+for _ in $(seq 100); do [ -s "$t/plain.code" ] && break; sleep 0.1; done
+[ "$(cat "$t/plain.code" 2>/dev/null)" = 7 ] || fail "wait: the plain app's listener didn't end with its app ($(cat "$t/plain.code" 2>/dev/null || echo still running))"
+echo "ok: an unreachable server ends the wait only in a sandbox (Antigravity, Codex's with the network off)"
 # 7. Staying current. A fake installed plugin (installed_plugins.json, as Claude Code writes it) bundles a "9.9.9"
 # copy that says so when it starts.
 stable="$t/home/.config/amai/bin/amai-wait.sh"

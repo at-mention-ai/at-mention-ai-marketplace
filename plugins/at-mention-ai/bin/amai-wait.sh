@@ -48,7 +48,10 @@
 # by how a command starts can then remember one that fits them all.
 #
 # Exit codes:
-#   0  a message arrived, or the max lifetime passed (the message says which)
+#   0  a message arrived, or (only for a listener started with no app to watch, or
+#      with AMAI_WAIT_MAX_SECONDS set) its lifetime passed; the message says which.
+#      A listener whose app it watches never stops just because nothing came in:
+#      the parent watch (exit 7) ends it when the app goes away.
 #   2  credential rejected or handle unknown (the server answers 404 to both)
 #   3  the conversation has left (409): join again with the same handle, then restart
 #   4  another client error this script can't fix by retrying, including @ai's
@@ -62,15 +65,23 @@
 #      ended (closed, crashed or killed): nobody is listening, so the chat must
 #      stop showing as Awake
 #   8  can't run from here: ~/.config/amai/env (or its folder) exists but can't
-#      be read, or the server was never reached. A sandbox (Antigravity's) fails every try at
+#      be read, or, in a sandbox, the server was never reached.
+#      Not in a sandbox (the usual case), a listener that can't reach the server
+#      never gives up: it keeps trying quietly, backing off 5, 10, 20, 40, 60, 60…
+#      seconds, and ends only when a message comes in, so a network that's down
+#      for a while wakes nobody.
+#      In a sandbox it gives up instead, so the chat can start it outside the
+#      sandbox. A sandbox is: Antigravity (its language server or its `agy` CLI
+#      started the listener), Codex's sandbox with the network off (it sets
+#      CODEX_SANDBOX_NETWORK_DISABLED=1), a bwrap between the app and the
+#      listener, or AMAI_WAIT_SANDBOXED=1 (AMAI_WAIT_SANDBOXED=0 says it never is). A sandbox fails every try at
 #      once (the name doesn't resolve, or the connection is refused or denied:
 #      curl 5, 6 or 7 within a couple of seconds), so when every try fails that
 #      way it stops after AMAI_WAIT_CONNECT_SECONDS (15 s). If any try was slow
 #      or timed out (a busy computer, a network that's coming back), it keeps
-#      trying for AMAI_WAIT_SLOW_CONNECT_SECONDS (60 s) first. Usually a sandbox
-#      or no network: run it outside the sandbox. Once a poll has reached the
-#      server, outages are retried as before. Time the computer spent asleep
-#      doesn't count: a try or pause that took far longer than it can (a Mac
+#      trying for AMAI_WAIT_SLOW_CONNECT_SECONDS (60 s) first. Once a poll has
+#      reached the server, outages are retried as before. Time the computer spent
+#      asleep doesn't count: a try or pause that took far longer than it can (a Mac
 #      that slept mid-wait) starts the first-connection clock again, with the
 #      longer budget, so a listener started just before sleep connects after.
 #   64 bad usage
@@ -81,16 +92,19 @@
 # Antigravity's language server, Copilot's VS Code, or a terminal. It stops with
 # exit 7 within 5 s of that process ending (or its PID being reused by
 # another process), so a closed terminal, crash or kill stops the chat showing as
-# Awake. Without it a closed terminal left it polling for up to 12 h.
+# Awake. So a watched listener has no lifetime limit: it waits until a message
+# comes in or its app ends, and never wakes its chat just to be restarted.
 # Started detached (nothing but shells between it and PID 1, as with a helper
 # script run by launchd or `nohup ... &` from a shell that has since exited),
-# there's no app to watch and nothing changes.
-# AMAI_WAIT_WATCH_PARENT=0 turns the watch off.
+# there's no app to watch: it then stops after 12 h (AMAI_WAIT_MAX_SECONDS), so a
+# listener left behind still ends.
+# AMAI_WAIT_WATCH_PARENT=0 turns the watch off (and with it, finding a sandbox by
+# the app's name).
 #
 # Portable: bash 3.2 (macOS) and Linux; needs only curl. Uses jq if present.
 
 set -u
-# amai-plugin-version: 0.4.94 (the session-start hook never puts an older copy over a newer one)
+# amai-plugin-version: 0.4.96 (the session-start hook never puts an older copy over a newer one)
 
 DEFAULT_URL="https://app.atmention.ai"
 POLL_SECONDS="${AMAI_POLL_SECONDS:-90}"   # asked of the server; replaced by its X-Amai-Max-Wait
@@ -182,10 +196,11 @@ EOF
   fi
   [ -r "$best" ] || return 0
   stop_watchdog
-  # Carried over: the lifetime left, the app being watched (the new copy can't find it again once the shell that
+  # Carried over: the lifetime left (if it has one), whether it's in a sandbox, the app being watched (the new copy can't find it again once the shell that
   # started this script has exited), and whether a poll ever reached the server (so an outage stays retried).
   [ -n "${1:-}" ] && export AMAI_WAIT_MAX_SECONDS="$1"
   if [ -n "${app_pid:-}" ]; then export AMAI_WAIT_APP_PID="$app_pid" AMAI_WAIT_APP_NAME="$app_name" AMAI_WAIT_APP_START="$app_start"; fi
+  [ -n "${sandboxed:-}" ] && export AMAI_WAIT_SANDBOXED="$sandboxed"
   [ -n "${reached:-}" ] && export AMAI_WAIT_REACHED=1
   shopt -s execfail
   exec bash "$best" ${own_key:+own-key} "$handle"
@@ -400,8 +415,8 @@ if [ -z "${AMAI_WAIT_TOKEN:-}" ] && [ -z "${AMAI_API_KEY:-}" ]; then
   fi
 fi
 api_key="${AMAI_WAIT_TOKEN:-${AMAI_API_KEY:-}}"
-max_seconds="${AMAI_WAIT_MAX_SECONDS:-43200}"   # 12 h, so orphaned waits die
-case "$max_seconds" in ''|*[!0-9]*) max_seconds=43200 ;; esac
+max_seconds="${AMAI_WAIT_MAX_SECONDS:-}"   # none unless set; 12 h only with no app to watch (below)
+case "$max_seconds" in *[!0-9]*) max_seconds="" ;; esac
 
 set_url() {
   CURL_MAX_SECONDS=$((POLL_SECONDS + 30))   # > the hold, so a healthy poll never times out
@@ -551,17 +566,20 @@ server_message() { json_string "$1" message; }
 # first other process: the app that started us. `ps -o comm=` is the binary's
 # name (a path on macOS, cut at 15 characters on Linux; a login shell's starts
 # with "-"). None before PID 1 or after 30 steps: started detached, no watch.
-# Prints "<pid> <name>".
+# Prints "<pid> <boxed> <name>": boxed is 1 when bwrap (a sandbox that stays
+# running, unlike macOS's sandbox-exec, which becomes the command it runs) sat
+# between the app and us, else 0.
 find_app() {
-  local pid=$PPID comm i=0
+  local pid=$PPID comm i=0 boxed=0
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ $i -lt 30 ]; do
     comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
     comm="${comm##*/}"
     comm="${comm#-}"
     [ -n "$comm" ] || return 1
     case "$comm" in
-      sh|bash|zsh|dash|ksh|mksh|fish|tcsh|csh|login|env|nohup|nice|timeout|gtimeout|setsid|script|sudo|su|xargs|stdbuf|caffeinate|bwrap|sandbox-exec|launchd|init|systemd) ;;
-      *) echo "$pid $comm"; return 0 ;;
+      bwrap) boxed=1 ;;
+      sh|bash|zsh|dash|ksh|mksh|fish|tcsh|csh|login|env|nohup|nice|timeout|gtimeout|setsid|script|sudo|su|xargs|stdbuf|caffeinate|sandbox-exec|launchd|init|systemd) ;;
+      *) echo "$pid $boxed $comm"; return 0 ;;
     esac
     pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
     i=$((i + 1))
@@ -595,10 +613,28 @@ if [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && [ -n "$carried_pid" ]; then
 elif [ "${AMAI_WAIT_WATCH_PARENT:-1}" != 0 ] && command -v ps >/dev/null 2>&1; then
   app="$(find_app)" || app=""
   if [ -n "$app" ]; then
-    app_pid="${app%% *}"; app_name="${app#* }"
+    app_pid="${app%% *}"; app="${app#* }"
+    boxed="${app%% *}"; app_name="${app#* }"
     app_start="$(started_at "$app_pid")"
   fi
 fi
+
+# In a sandbox, a listener that never reaches the server gives up (exit 8), so the
+# chat can start it outside; anywhere else it keeps trying quietly (see exit 8).
+# Carried over a switch to a newer copy, or set by hand: AMAI_WAIT_SANDBOXED.
+sandboxed="${AMAI_WAIT_SANDBOXED:-}"
+case "$sandboxed" in 0|1) ;; *) sandboxed="" ;; esac
+if [ -z "$sandboxed" ]; then
+  sandboxed=0
+  [ "${boxed:-0}" = 1 ] && sandboxed=1
+  [ "${CODEX_SANDBOX_NETWORK_DISABLED:-}" = 1 ] && sandboxed=1
+  case "$app_name" in language_server*|agy|antigravity*|Antigravity*) sandboxed=1 ;; esac
+fi
+unset AMAI_WAIT_SANDBOXED
+
+# No app to watch (started detached): nothing else ends a listener left behind,
+# so it stops after 12 h. With an app, no limit unless AMAI_WAIT_MAX_SECONDS says.
+[ -z "$max_seconds" ] && [ -z "$app_pid" ] && max_seconds=43200
 
 # Still there: the same PID, and (when ps told us at launch) the same start time.
 app_alive() {
@@ -666,13 +702,13 @@ refreshed_at=0
 
 while :; do
   if [ -n "$app_pid" ] && ! app_alive; then parent_gone; fi
-  if [ "$SECONDS" -ge "$max_seconds" ]; then
+  if [ -n "$max_seconds" ] && [ "$SECONDS" -ge "$max_seconds" ]; then
     echo "amai-wait: wait expired after ${SECONDS}s with no messages for $handle${last_error:+ (last error: $last_error)}. Nothing came in: restart it ($restart) for the next check."
     exit 0
   fi
   if [ $((SECONDS - refreshed_at)) -ge "$REFRESH_SECONDS" ]; then
     refreshed_at=$SECONDS
-    refresh_listener "$((max_seconds - SECONDS))"
+    refresh_listener "${max_seconds:+$((max_seconds - SECONDS))}"
   fi
 
   started=$SECONDS
@@ -801,13 +837,14 @@ while :; do
       ;;
   esac
 
-  # Never reached the server (a sandbox or no network): stop with a clear line
-  # rather than look alive while hearing nothing. A sandbox refuses at once:
+  # Never reached the server, in a sandbox: stop with a clear line rather than
+  # look alive while hearing nothing. (Not in a sandbox it's the network or the
+  # server: keep trying quietly, as a connected listener does.) A sandbox refuses at once:
   # name lookup fails (curl 6), the connection is refused or denied (7), or a
   # proxy is (5). Anything else (a timeout, curl 28; or a refusal that took a
   # while, on a busy computer) gets the longer budget.
   pause=$backoff
-  if [ -z "$reached" ]; then
+  if [ -z "$reached" ] && [ "$sandboxed" = 1 ]; then
     case "$curl_rc" in
       5|6|7) [ $((SECONDS - started)) -lt "$FAST_FAIL_SECONDS" ] || fast_fails_only=0 ;;
       *) fast_fails_only=0 ;;
